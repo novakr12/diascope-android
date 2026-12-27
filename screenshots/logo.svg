@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Diascope">
+  <rect width="512" height="512" rx="112" fill="#0e0e10" />
+  <g transform="translate(88 88) scale(14)" fill="none" stroke="#e6edf7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9.2" />
+    <path d="M17.2 4.41V19.59M8.03 20.3 21.17 12.71M2.83 12.71 15.97 20.3M6.8 19.59V4.41M15.97 3.7 2.83 11.29M21.17 11.29 8.03 3.7" />
+  </g>
+</svg>

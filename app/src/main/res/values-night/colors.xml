@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="surface">#0E0E10</color>
+    <color name="panel">#131316</color>
+    <color name="raised">#1A1A1E</color>
+    <color name="selected">#2C2C33</color>
+    <color name="active">#2C2C33</color>
+    <color name="line">#13FFFFFF</color>
+    <color name="text">#EDEDF0</color>
+    <color name="muted">#A2A2AC</color>
+    <color name="faint">#7C7C86</color>
+    <color name="tile">#1A1A1E</color>
+    <color name="focus">#79A8FF</color>
+    <color name="danger">#F87171</color>
+    <color name="pressed">#33FFFFFF</color>
+</resources>

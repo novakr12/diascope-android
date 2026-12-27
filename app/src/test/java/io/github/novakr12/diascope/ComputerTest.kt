@@ -1,0 +1,228 @@
+package io.github.novakr12.diascope
+
+import android.net.http.HttpResponseCache
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.os.ParcelFileDescriptor
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.IOException
+import java.util.Random
+import kotlin.concurrent.thread
+
+private const val LIST =
+    """{"items":[["ffffffffffffffff",1749771000,1749771000123456789,4000,3000,-1],["0000000000000001",0,5,0,0,0]]}"""
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class ComputerTest {
+    private val opened = mutableListOf<FakeComputer>()
+    private val photo = Photo(0xabc, 1_749_771_000, 7, 4000, 3000, NOT_A_VIDEO)
+
+    private fun computer(answer: (Question) -> Answer) = FakeComputer(answer).also(opened::add)
+
+    private fun galleryOf(computer: FakeComputer) = ComputerGallery(RuntimeEnvironment.getApplication(), computer.address)
+
+    private fun gallery(answer: (Question) -> Answer) = galleryOf(computer(answer))
+
+    private fun ComputerGallery.thumbnail() = thumbnail(photo, 100, 75, CancellationSignal())
+
+    @After
+    fun stop() {
+        opened.forEach(FakeComputer::close)
+        HttpResponseCache.getInstalled()?.delete()
+    }
+
+    @Test
+    fun readsTheListAndKeepsItWhenNothingChanged() {
+        val computer = computer { question ->
+            val tag = "\"one\""
+            if (question.headers["if-none-match"] == tag) Answer(code = 304)
+            else Answer(LIST.toByteArray(), headers = mapOf("ETag" to tag))
+        }
+        val photos = galleryOf(computer).list(Query("a b/ü&c", "100%", Kind.VIDEOS), null)
+        assertEquals("/api/timeline?folder=a%20b%2F%C3%BC%26c&q=100%25&kind=video", computer.questions[0].path)
+        assertArrayEquals(longArrayOf(-1, 1), photos.ids)
+        assertEquals("ffffffffffffffff", idText(photos.ids[0]))
+        assertEquals(1_749_771_000_123_456_789, photos.versions[0])
+        assertFalse(photos.isVideo(0))
+        assertTrue(photos.isVideo(1))
+        assertSame(photos, galleryOf(computer).list(Query(), photos))
+    }
+
+    @Test
+    fun errorCodesAreReported() {
+        for (code in listOf(204, 304, 403, 404, 500, 503)) {
+            val problem = assertThrows(AnswerProblem::class.java) { gallery { Answer(code = code) }.list(Query(), null) }
+            assertEquals(code, problem.code)
+        }
+    }
+
+    @Test
+    fun aRedirectIsNeverFollowed() {
+        val other = computer { Answer(LIST) }
+        for (code in listOf(301, 302, 303, 307, 308)) {
+            val gallery = gallery { Answer(code = code, headers = mapOf("Location" to other.address.url + "/api/timeline")) }
+            assertThrows(AnswerProblem::class.java) { gallery.list(Query(), null) }
+            assertThrows(AnswerProblem::class.java) { gallery.thumbnail() }
+            assertThrows(AnswerProblem::class.java) { gallery.original(photo, CancellationSignal()) }
+        }
+        assertTrue(other.questions.isEmpty())
+    }
+
+    @Test
+    fun anAnswerThatIsCutOffIsAProblem() {
+        val half = LIST.toByteArray().copyOf(LIST.length / 2)
+        assertThrows(IOException::class.java) { gallery { Answer(half) }.list(Query(), null) }
+        assertThrows(IOException::class.java) { gallery { Answer(half, length = 5_000) }.list(Query(), null) }
+        assertThrows(IOException::class.java) { gallery { Answer(jpeg(80, 60), "image/jpeg", length = 90_000) }.thumbnail() }
+    }
+
+    @Test
+    fun hugeAnswersAreRefused() {
+        val lie = gallery { Answer(LIST.toByteArray(), length = 1L shl 40) }
+        assertThrows(TooLarge::class.java) { lie.list(Query(), null) }
+        val endless = gallery { Answer(ByteArray(9 shl 20), "image/jpeg", length = null) }
+        assertThrows(TooLarge::class.java) { endless.thumbnail() }
+        val original = gallery { if ("media" in it.path) Answer("{}") else Answer(length = 1L shl 40) }
+        assertThrows(TooLarge::class.java) { original.original(photo, CancellationSignal()) }
+    }
+
+    @Test
+    fun aComputerThatIsOffIsAProblem() {
+        val computer = computer { Answer(LIST) }
+        computer.close()
+        assertThrows(IOException::class.java) { galleryOf(computer).list(Query(), null) }
+    }
+
+    @Test
+    fun aSlowAnswerCanBeCancelled() {
+        val gallery = gallery { Answer(jpeg(80, 60), "image/jpeg", delay = 10_000) }
+        val signal = CancellationSignal()
+        thread {
+            Thread.sleep(300)
+            signal.cancel()
+        }
+        val start = System.nanoTime()
+        assertThrows(Exception::class.java) { gallery.thumbnail(photo, 100, 75, signal) }
+        assertTrue(System.nanoTime() - start < 5_000_000_000)
+    }
+
+    @Test
+    fun whatWasCancelledBeforeTheAnswerIsNotDownloaded() {
+        val computer = computer { if ("media" in it.path) Answer("{}") else Answer(ByteArray(32 shl 20), "image/jpeg") }
+        val signal = CancellationSignal().apply { cancel() }
+        assertThrows(OperationCanceledException::class.java) { galleryOf(computer).original(photo, signal) }
+        assertFalse(File(RuntimeEnvironment.getApplication().cacheDir, "originals/0000000000000abc-7").exists())
+    }
+
+    @Test
+    fun onlyJpegIsAPicture() {
+        val bitmap = gallery { Answer(jpeg(480, 360), "image/jpeg") }.thumbnail()
+        assertEquals(100 to 75, bitmap.width to bitmap.height)
+        assertThrows(OddAnswer::class.java) { gallery { Answer("<svg/>".toByteArray(), "image/svg+xml") }.thumbnail() }
+        assertThrows(IOException::class.java) { gallery { Answer("no jpeg".toByteArray(), "image/jpeg") }.thumbnail() }
+        assertThrows(IOException::class.java) { gallery { Answer(jpeg(5_000, 10), "image/jpeg") }.thumbnail() }
+    }
+
+    @Test
+    fun anOriginalIsFetchedOnceAndKeepsASafeName() {
+        val computer = computer {
+            if ("media" in it.path) Answer("""{"filename":"../../evil\u0000/IMG 1.jpg","size_bytes":3}""")
+            else Answer("jpg".toByteArray(), "image/jpeg")
+        }
+        val gallery = galleryOf(computer)
+        repeat(2) {
+            val file = gallery.original(photo, CancellationSignal())
+            assertEquals("jpg", ParcelFileDescriptor.AutoCloseInputStream(file).use { it.reader().readText() })
+        }
+        assertEquals(1, computer.questions.count { it.path == "/api/original/0000000000000abc?v=7" })
+        val shared = gallery.share(photo, CancellationSignal())
+        assertEquals("image/jpeg", shared.type)
+        assertEquals("_.._evil _IMG 1.jpg", shared.uri.lastPathSegment)
+        gallery.forget()
+        gallery.original(photo, CancellationSignal()).close()
+        assertEquals(2, computer.questions.count { it.path.startsWith("/api/original") })
+    }
+
+    @Test
+    fun detailsFoldersAndCountsAreRead() {
+        val gallery = gallery {
+            when (it.path) {
+                "/api/folders" -> Answer("""[{"path":"","name":"/","count":9},{"path":"a","name":"a","count":3,"more":[1]},{"x":1}]""")
+                "/api/status" -> Answer("""{"total_photos":7,"total_videos":2,"root":"/home/ana","version":"1"}""")
+                else -> Answer("""{"filename":"a.jpg","rel_path":"b/a.jpg","size_bytes":5,"iso":200,"camera_make":"Fuji","camera_model":"Fuji X","aperture":null}""")
+            }
+        }
+        assertEquals(listOf("" to 9, "a" to 3), gallery.folders().map { it.path to it.count })
+        val status = gallery.status()
+        assertEquals(listOf(7, 2, "/home/ana"), listOf(status.photos, status.videos, status.root))
+        val details = gallery.details(photo)
+        assertEquals(listOf("a.jpg", "b/a.jpg", "Fuji X", "", 200), listOf(details.name, details.path, details.camera, details.aperture, details.iso))
+        val rows = detailRows(photo, details).toMap()
+        assertEquals("b", rows[R.string.detail_path])
+        assertFalse(R.string.detail_aperture in rows)
+    }
+
+    @Test
+    fun oddListsAreAProblemAndNeverACrash() {
+        val id = "0123456789abcdef"
+        val odd = listOf(
+            "", "null", "[]", "{}", "5", "<html>", """{"items":{}}""", """{"items":[5]}""", """{"items":[[]]}""",
+            """{"items":[["$id"]]}""", """{"items":[["$id",1,2,3,4,"x"]]}""", """{"items":[["$id",1.5,2,3,4,-1]]}""",
+            """{"items":[["$id",1e99,2,3,4,-1]]}""", """{"items":[["zzzzzzzzzzzzzzzz",1,2,3,4,-1]]}""",
+            """{"items":[["$id",1,2,3,4,-1]""", "[".repeat(100_000), """{"items":[""" + "[".repeat(100_000),
+        )
+        for (text in odd) {
+            assertThrows(text.take(60), IOException::class.java) { readTimeline(text.byteInputStream(), "") }
+        }
+        for (text in listOf("{}", "[5]", "[[]]", "[{", "[{\"path\":\"a\"")) {
+            assertThrows(text, IOException::class.java) { readFolders(text.byteInputStream()) }
+        }
+        val strange = """{"new":{"a":[1]},"items":[["short",1,2,3,4,-1],["$id",-5,-1,-9,99999999999,-7,"more"]],"end":1}"""
+        val photos = readTimeline(strange.byteInputStream(), "")
+        assertEquals(1, photos.size)
+        val item = photos[0]
+        assertEquals(listOf(0L, 0, Int.MAX_VALUE, -1), listOf(item.takenAt, item.width, item.height, item.duration))
+    }
+
+    @Test
+    fun randomDamageNeverCrashesTheReader() {
+        val random = Random(5)
+        repeat(5_000) {
+            val bytes = LIST.toByteArray()
+            repeat(1 + random.nextInt(4)) { bytes[random.nextInt(bytes.size)] = random.nextInt(256).toByte() }
+            try {
+                Timeline(readTimeline(bytes.inputStream(), ""), 1080, Spacing(2f, 1f))
+            } catch (_: IOException) {
+            } catch (problem: Throwable) {
+                fail("$problem for ${bytes.decodeToString()}")
+            }
+        }
+    }
+
+    @Test
+    fun fileNamesCannotLeaveTheirFolder() {
+        for (name in listOf("", ".", "..", "/", "...", " ")) assertEquals("file", safeFileName(name).trim('_').ifEmpty { "file" })
+        assertEquals("a_b.jpg", safeFileName("a/b.jpg"))
+        for (letter in listOf("x", "\u0436", "\u5bb6", "\ud83c\udf05")) {
+            val name = safeFileName(letter.repeat(300) + ".jpg")
+            assertTrue(name.endsWith("$letter.jpg"))
+            assertTrue(name.toByteArray().size <= 255)
+        }
+    }
+}

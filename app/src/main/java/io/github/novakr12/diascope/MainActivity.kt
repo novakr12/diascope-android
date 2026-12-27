@@ -1,0 +1,631 @@
+package io.github.novakr12.diascope
+
+import android.app.AlertDialog
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.graphics.Rect
+import android.graphics.RectF
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.View
+import android.view.ViewStub
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.PopupMenu
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+private const val SEARCH_WAIT = 200L
+private const val SPINNER_WAIT = 400L
+
+class MainActivity : ComponentActivity() {
+    private val model: GalleryModel by viewModels {
+        viewModelFactory { initializer { GalleryModel(application) } }
+    }
+    private val app get() = application as DiascopeApp
+
+    private lateinit var main: View
+    private lateinit var grid: TimelineView
+    private lateinit var places: RadioGroup
+    private lateinit var normalBar: View
+    private lateinit var searchBar: View
+    private lateinit var searchInput: EditText
+    private lateinit var filterButton: ImageButton
+    private lateinit var foldersButton: ImageButton
+    private lateinit var notice: View
+    private lateinit var filters: View
+    private lateinit var messagePanel: View
+    private lateinit var messageTitle: TextView
+    private lateinit var messageText: TextView
+    private lateinit var addressInput: EditText
+    private lateinit var addressProblem: View
+    private lateinit var messageButton: TextView
+    private lateinit var secondButton: TextView
+    private lateinit var spinner: View
+
+    private var viewer: Viewer? = null
+    private var insets = Rect()
+    private var shownPlace: Place? = null
+    private var shownListing: Listing? = null
+    private var spinnerJob: Job? = null
+    private var searchJob: Job? = null
+    private var folderName = ""
+    private var restored: Bundle? = null
+    private var hadProblem = false
+    private var question: AlertDialog? = null
+
+    private val thumbnailFinished = { isBroken: Boolean ->
+        grid.invalidate()
+        viewer?.thumbnailLoaded()
+        if (isBroken) model.checkComputer()
+    }
+
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val access = photoAccess()
+        if (access == Access.NONE) model.wasRefused = !photoPermissions.any(::shouldShowRequestPermissionRationale)
+        model.appeared(access)
+        render()
+    }
+
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            when {
+                viewer?.isOpen == true -> viewer?.close()
+                searchBar.isVisible -> closeSearch()
+                else -> showEverything()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        useFullRefreshRate()
+        enableEdgeToEdge()
+        setContentView(R.layout.activity_main)
+        main = findViewById(R.id.main)
+        grid = findViewById(R.id.grid)
+        places = findViewById(R.id.places)
+        normalBar = findViewById(R.id.normalBar)
+        searchBar = findViewById(R.id.searchBar)
+        searchInput = findViewById(R.id.searchInput)
+        filterButton = findViewById(R.id.filter)
+        foldersButton = findViewById(R.id.folders)
+        notice = findViewById(R.id.notice)
+        filters = findViewById(R.id.filters)
+        messagePanel = findViewById(R.id.message)
+        messageTitle = findViewById(R.id.messageTitle)
+        messageText = findViewById(R.id.messageText)
+        addressInput = findViewById(R.id.addressInput)
+        addressProblem = findViewById(R.id.addressProblem)
+        messageButton = findViewById(R.id.messageButton)
+        secondButton = findViewById(R.id.secondButton)
+        spinner = findViewById(R.id.spinner)
+
+        grid.scope = lifecycleScope
+        grid.thumbnails = app.thumbnails
+        grid.onOpen = { openViewer(it, isAnimated = true) }
+        grid.onShown = ::photosShown
+        app.thumbnails.onFinished = thumbnailFinished
+        restore(savedInstanceState)
+        listen()
+        applyInsets()
+        onBackPressedDispatcher.addCallback(this, back)
+        if (savedInstanceState == null) takeAddress(intent) else model.askedAddress?.let(::ask)
+        lifecycleScope.launch {
+            combine(
+                model.place,
+                model.access,
+                model.shelf(Place.PHONE).state,
+                model.shelf(Place.COMPUTER).state,
+            ) { _, _, _, _ -> }.collect { render() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeAddress(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        model.appeared(photoAccess())
+        viewer?.resume()
+        reloadBrokenThumbnails()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        model.disappeared()
+        viewer?.pause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) viewer?.freeMemory()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        keepAnchor()
+        if (app.thumbnails.onFinished === thumbnailFinished) app.thumbnails.onFinished = {}
+        viewer?.finish()
+    }
+
+    private fun reloadBrokenThumbnails() {
+        app.thumbnails.forgetFailures()
+        grid.invalidate()
+    }
+
+    private fun applyInsets() {
+        val root = findViewById<View>(R.id.root)
+        val topBar = findViewById<View>(R.id.topBar)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, all ->
+            val kinds = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            val bars = all.getInsetsIgnoringVisibility(kinds)
+            val keyboard = all.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            insets = Rect(bars.left, bars.top, bars.right, bars.bottom)
+            topBar.updatePadding(bars.left, bars.top, bars.right)
+            grid.updatePadding(left = bars.left, right = bars.right, bottom = maxOf(bars.bottom, keyboard))
+            messagePanel.updatePadding(bars.left, 0, bars.right, maxOf(bars.bottom, keyboard))
+            viewer?.applyInsets(insets.left, insets.top, insets.right, insets.bottom)
+            all
+        }
+    }
+
+    private fun listen() {
+        places.setOnCheckedChangeListener { _, id ->
+            val place = if (id == R.id.computer) Place.COMPUTER else Place.PHONE
+            if (place != model.place.value) {
+                closeSearch()
+                keepAnchor()
+                model.choose(place)
+            }
+        }
+        findViewById<View>(R.id.search).setOnClickListener { openSearch() }
+        findViewById<View>(R.id.searchBack).setOnClickListener { closeSearch() }
+        findViewById<View>(R.id.searchClear).setOnClickListener {
+            searchInput.text = null
+            openSearch()
+        }
+        searchInput.doAfterTextChanged { text ->
+            val place = model.place.value ?: return@doAfterTextChanged
+            val query = model.shelf(place).state.value.query.copy(search = text.toString().trim())
+            searchJob?.cancel()
+            searchJob = lifecycleScope.launch {
+                delay(SEARCH_WAIT)
+                model.search(place, query)
+            }
+        }
+        searchInput.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) hideKeyboard()
+            false
+        }
+        filterButton.setOnClickListener { showKinds() }
+        foldersButton.setOnClickListener { showFolders() }
+        findViewById<View>(R.id.filtersClear).setOnClickListener { showEverything() }
+        addressInput.setOnEditorActionListener { _, _, _ ->
+            connect()
+            true
+        }
+        addressInput.doAfterTextChanged { addressProblem.isVisible = false }
+    }
+
+    private fun keepAnchor() {
+        val photos = shownListing?.photos ?: return
+        if (grid.photos === photos) shownPlace?.let { model.shelf(it).anchor = grid.anchor }
+    }
+
+    private fun render() {
+        val place = model.place.value ?: return
+        val state = model.shelf(place).state.value
+        places.check(if (place == Place.COMPUTER) R.id.computer else R.id.phone)
+        renderPhotos(place, state)
+        renderFilters(place, state)
+        val message = messageFor(place, state)
+        renderMessage(message)
+        renderNotice(place, state)
+        renderSpinner(state.isLoading && message == null)
+        val hasGallery = state.gallery != null
+        for (button in arrayOf(R.id.search, R.id.filter, R.id.folders)) findViewById<View>(button).isVisible = hasGallery
+        grid.isVisible = message == null
+        updateBack()
+        if (hadProblem && state.problem == null) reloadBrokenThumbnails()
+        hadProblem = state.problem != null
+    }
+
+    private fun renderPhotos(place: Place, state: ShelfState) {
+        val listing = state.listing
+        val gallery = state.gallery
+        if (listing == null || gallery == null) {
+            if (place != shownPlace || gallery == null) grid.clear()
+            shownPlace = place
+            shownListing = null
+            return
+        }
+        if (place == shownPlace && listing == shownListing) return
+        val isSameList = place == shownPlace && listing.query == shownListing?.query
+        val anchor = if (place != shownPlace || shownListing == null) model.shelf(place).anchor else null
+        grid.show(gallery, listing.photos, isSameList, anchor)
+        shownPlace = place
+        shownListing = listing
+    }
+
+    private fun renderFilters(place: Place, state: ShelfState) {
+        val query = state.query
+        val kind = when (query.kind) {
+            Kind.ALL -> null
+            Kind.PHOTOS -> getString(R.string.photos)
+            Kind.VIDEOS -> getString(R.string.videos)
+        }
+        val folder = query.folder.takeIf { it.isNotEmpty() }?.let {
+            if (place == Place.COMPUTER) oneLine(it.substringAfterLast('/')) else folderName
+        }
+        val parts = listOfNotNull(folder, kind)
+        filters.isVisible = parts.isNotEmpty()
+        findViewById<TextView>(R.id.filtersText).text = parts.joinToString(" · ")
+        filterButton.isActivated = kind != null
+        foldersButton.isActivated = folder != null
+    }
+
+    private class Message(
+        val title: String,
+        val text: String,
+        val button: Int = 0,
+        val onButton: () -> Unit = {},
+        val second: Int = 0,
+        val onSecond: () -> Unit = {},
+        val asksAddress: Boolean = false,
+    )
+
+    private fun messageFor(place: Place, state: ShelfState): Message? {
+        if (state.gallery == null) return if (place == Place.PHONE) accessMessage() else connectMessage()
+        val photos = state.listing?.takeIf { it.query == state.query }?.photos
+        if (photos != null && photos.size > 0) return null
+        if (photos != null && state.problem == null) return emptyMessage(place, state.query)
+        val problem = state.problem ?: return null
+        val name = model.address?.host.orEmpty()
+        val title = when (problem) {
+            Problem.NO_ANSWER -> getString(R.string.no_answer_title, name)
+            Problem.TOO_OLD -> getString(R.string.too_old_title)
+            Problem.ODD_ANSWER -> getString(R.string.odd_answer_title)
+            Problem.NO_PHOTOS -> getString(R.string.no_list_title)
+        }
+        val text = when (problem) {
+            Problem.NO_ANSWER -> R.string.no_answer_text
+            Problem.TOO_OLD -> R.string.too_old_text
+            Problem.ODD_ANSWER -> R.string.odd_answer_text
+            Problem.NO_PHOTOS -> R.string.no_list_text
+        }
+        return Message(
+            title,
+            getString(text),
+            R.string.try_again,
+            { model.load(place) },
+            if (place == Place.COMPUTER) R.string.change_address else 0,
+            ::changeComputer,
+        )
+    }
+
+    private fun accessMessage() = if (model.wasRefused) {
+        Message(getString(R.string.access_title), getString(R.string.access_refused), R.string.open_settings, ::openSettings)
+    } else {
+        Message(getString(R.string.access_title), getString(R.string.access_text), R.string.allow, ::askPermission)
+    }
+
+    private fun connectMessage() = Message(
+        getString(R.string.connect_title),
+        getString(R.string.connect_text),
+        R.string.connect,
+        ::connect,
+        asksAddress = true,
+    )
+
+    private fun emptyMessage(place: Place, query: Query) = when {
+        query.search.isNotEmpty() ->
+            Message(getString(R.string.no_match_title), getString(R.string.no_match_text, query.search))
+        query != Query() ->
+            Message(getString(R.string.no_match_title), getString(R.string.empty_filter), R.string.show_all, ::showEverything)
+        place == Place.PHONE -> Message(getString(R.string.empty_title), getString(R.string.empty_phone))
+        else -> Message(getString(R.string.empty_title), getString(R.string.empty_computer))
+    }
+
+    private fun renderMessage(message: Message?) {
+        messagePanel.isVisible = message != null
+        if (message == null) return
+        messageTitle.text = message.title
+        messageText.text = message.text
+        addressInput.isVisible = message.asksAddress
+        if (!message.asksAddress) addressProblem.isVisible = false
+        messageButton.isVisible = message.button != 0
+        if (message.button != 0) messageButton.setText(message.button)
+        messageButton.setOnClickListener { message.onButton() }
+        secondButton.isVisible = message.second != 0
+        if (message.second != 0) secondButton.setText(message.second)
+        secondButton.setOnClickListener { message.onSecond() }
+    }
+
+    private fun renderNotice(place: Place, state: ShelfState) {
+        val hasPhotos = !messagePanel.isVisible && state.gallery != null
+        val isPartial = place == Place.PHONE && model.access.value == Access.CHOSEN
+        val isOld = place == Place.COMPUTER && hasPhotos && state.problem != null
+        notice.isVisible = isPartial || isOld
+        val text = findViewById<TextView>(R.id.noticeText)
+        val button = findViewById<TextView>(R.id.noticeButton)
+        if (isPartial) {
+            text.setText(R.string.chosen_text)
+            button.setText(R.string.choose_more)
+            button.setOnClickListener { askPermission() }
+        } else if (isOld) {
+            text.text = getString(R.string.old_list, model.address?.host.orEmpty())
+            button.setText(R.string.try_again)
+            button.setOnClickListener { model.load(Place.COMPUTER) }
+        }
+    }
+
+    private fun renderSpinner(isLoading: Boolean) {
+        if (!isLoading) {
+            spinnerJob?.cancel()
+            spinnerJob = null
+            spinner.isVisible = false
+        } else if (spinnerJob == null) {
+            spinnerJob = lifecycleScope.launch {
+                delay(SPINNER_WAIT)
+                spinner.isVisible = true
+            }
+        }
+    }
+
+    private fun updateBack() {
+        val query = model.place.value?.let { model.shelf(it).state.value.query }
+        back.isEnabled = viewer?.isOpen == true || searchBar.isVisible || query != null && query != Query()
+    }
+
+    private fun askPermission() = permissions.launch(photoPermissions)
+
+    private fun openSettings() =
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+
+    private fun showEverything() {
+        val place = model.place.value ?: return
+        searchJob?.cancel()
+        searchBar.isVisible = false
+        normalBar.fade(true)
+        searchInput.text = null
+        searchJob?.cancel()
+        model.search(place, Query())
+    }
+
+    private fun openSearch() {
+        normalBar.isVisible = false
+        searchBar.fade(true)
+        searchInput.requestFocus()
+        WindowCompat.getInsetsController(window, searchInput).show(WindowInsetsCompat.Type.ime())
+        updateBack()
+    }
+
+    private fun closeSearch() {
+        if (!searchBar.isVisible) return
+        hideKeyboard()
+        searchInput.text = null
+        searchJob?.cancel()
+        searchBar.isVisible = false
+        normalBar.fade(true)
+        val place = model.place.value ?: return
+        model.search(place, model.shelf(place).state.value.query.copy(search = ""))
+        updateBack()
+    }
+
+    private fun hideKeyboard() {
+        WindowCompat.getInsetsController(window, searchInput).hide(WindowInsetsCompat.Type.ime())
+        searchInput.clearFocus()
+    }
+
+    private fun showKinds() {
+        val place = model.place.value ?: return
+        val query = model.shelf(place).state.value.query
+        val menu = PopupMenu(this, filterButton)
+        val names = mapOf(Kind.ALL to R.string.all, Kind.PHOTOS to R.string.photos, Kind.VIDEOS to R.string.videos)
+        for ((kind, name) in names) {
+            menu.menu.add(1, kind.ordinal, kind.ordinal, name).isChecked = kind == query.kind
+        }
+        menu.menu.setGroupCheckable(1, true, true)
+        menu.setOnMenuItemClickListener {
+            model.search(place, query.copy(kind = Kind.entries[it.itemId]))
+            true
+        }
+        menu.show()
+    }
+
+    private fun showFolders() {
+        val place = model.place.value ?: return
+        val shelf = model.shelf(place)
+        val state = shelf.state.value
+        val gallery = state.gallery ?: return
+        FolderPanel(
+            this,
+            lifecycleScope,
+            gallery,
+            state.query.folder,
+            onChosen = { folder ->
+                folderName = folder.name
+                model.search(place, shelf.state.value.query.copy(folder = folder.path))
+            },
+            onChange = ::changeComputer,
+        ).show()
+    }
+
+    private fun connect() {
+        val address = parseAddress(addressInput.text.toString())
+        if (address == null) {
+            addressProblem.isVisible = true
+            return
+        }
+        hideKeyboard()
+        addressInput.text = null
+        model.connect(address)
+    }
+
+    private fun changeComputer() {
+        val view = layoutInflater.inflate(R.layout.dialog_address, null)
+        val input = view.findViewById<EditText>(R.id.newAddress)
+        val problem = view.findViewById<View>(R.id.newAddressProblem)
+        input.setText(model.address?.toString())
+        input.doAfterTextChanged { problem.isVisible = false }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.computer_address)
+            .setView(view)
+            .setPositiveButton(R.string.connect, null)
+            .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.remove) { _, _ -> model.forgetComputer() }
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val address = parseAddress(input.text.toString())
+            if (address == null) {
+                problem.isVisible = true
+            } else {
+                model.connect(address)
+                dialog.dismiss()
+            }
+        }
+    }
+
+    private fun takeAddress(intent: Intent) {
+        val link = intent.data ?: return
+        if (link.scheme != "diascope" || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        setIntent(Intent(this, MainActivity::class.java))
+        val address = if (link.isHierarchical) link.getQueryParameter("address")?.let(::parseAddress) else null
+        if (address == null) {
+            AlertDialog.Builder(this).setMessage(R.string.bad_link).setPositiveButton(R.string.ok, null).show()
+        } else {
+            ask(address)
+        }
+    }
+
+    private fun ask(address: Address) {
+        model.askedAddress = address
+        question?.dismiss()
+        question = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.connect_question, address.toString()))
+            .setMessage(R.string.connect_question_text)
+            .setPositiveButton(R.string.connect) { _, _ ->
+                model.askedAddress = null
+                viewer?.finish()
+                keepAnchor()
+                model.connect(address)
+            }
+            .setNegativeButton(R.string.cancel) { _, _ -> model.askedAddress = null }
+            .setOnCancelListener { model.askedAddress = null }
+            .show()
+    }
+
+    private fun openViewer(index: Int, isAnimated: Boolean, videoPosition: Int = -1) {
+        val gallery = grid.gallery ?: return
+        val photos = grid.photos ?: return
+        hideKeyboard()
+        val viewer = viewer ?: Viewer(
+            activity = this,
+            root = findViewById<ViewStub>(R.id.viewerStub).inflate(),
+            behind = main,
+            thumbnails = app.thumbnails,
+            placeFor = {
+                grid.reveal(it)
+                placeInWindow(it)
+            },
+            onTurned = ::loadAround,
+            onClosed = {
+                updateBack()
+                grid.requestFocus()
+            },
+        ).also { viewer = it }
+        viewer.applyInsets(insets.left, insets.top, insets.right, insets.bottom)
+        viewer.open(gallery, photos, index, if (isAnimated) placeInWindow(index) else null, videoPosition)
+        updateBack()
+    }
+
+    private fun loadAround(index: Int) {
+        val gallery = grid.gallery ?: return
+        val timeline = grid.timeline?.takeIf { it.photos === viewer?.photos } ?: return
+        app.thumbnails.show(gallery, timeline, maxOf(index - 1, 0), minOf(index + 2, timeline.photos.size))
+    }
+
+    private fun placeInWindow(index: Int): RectF? {
+        val place = Rect()
+        if (!grid.placeOf(index, place)) return null
+        val corner = IntArray(2)
+        grid.getLocationInWindow(corner)
+        place.offset(corner[0], corner[1])
+        return RectF(place)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val place = model.place.value ?: return
+        val query = model.shelf(place).state.value.query
+        outState.putString("place", place.name)
+        outState.putString("folder", query.folder)
+        outState.putString("folderName", folderName)
+        outState.putString("search", query.search)
+        outState.putString("kind", query.kind.name)
+        keepAnchor()
+        model.shelf(place).anchor?.let {
+            outState.putLong("anchorId", it.id)
+            outState.putLong("anchorTime", it.takenAt)
+            outState.putFloat("anchorHidden", it.hidden)
+        }
+        val open = viewer?.takeIf { it.isOpen } ?: return
+        val photo = open.photo ?: return
+        outState.putLong("photoId", photo.id)
+        outState.putLong("photoTime", photo.takenAt)
+        outState.putInt("videoPosition", open.videoPosition)
+    }
+
+    private fun restore(saved: Bundle?) {
+        if (saved == null) return
+        folderName = saved.getString("folderName").orEmpty()
+        restored = saved.takeIf { it.containsKey("photoId") }
+        val search = saved.getString("search").orEmpty()
+        if (search.isNotEmpty()) {
+            normalBar.isVisible = false
+            searchBar.isVisible = true
+            searchInput.setText(search)
+        }
+        if (model.place.value != null) return
+        val place = Place.entries.find { it.name == saved.getString("place") } ?: return
+        model.place.value = place
+        val shelf = model.shelf(place)
+        val kind = Kind.entries.find { it.name == saved.getString("kind") } ?: Kind.ALL
+        shelf.state.value = shelf.state.value.copy(query = Query(saved.getString("folder").orEmpty(), search, kind))
+        if (saved.containsKey("anchorId")) {
+            shelf.anchor = Anchor(saved.getLong("anchorId"), saved.getLong("anchorTime"), saved.getFloat("anchorHidden"))
+        }
+    }
+
+    private fun photosShown(photos: Photos) {
+        viewer?.takeIf { it.isOpen && it.photos !== photos }?.update(photos)
+        val saved = restored ?: return
+        restored = null
+        val index = photos.positionOf(saved.getLong("photoId"), saved.getLong("photoTime"))
+        if (index >= 0) openViewer(index, isAnimated = false, saved.getInt("videoPosition"))
+    }
+}

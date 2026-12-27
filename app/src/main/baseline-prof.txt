@@ -1,0 +1,2 @@
+HSPLio/github/novakr12/diascope/**->**(**)**
+Lio/github/novakr12/diascope/**;
