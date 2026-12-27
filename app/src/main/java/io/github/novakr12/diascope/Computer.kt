@@ -11,6 +11,7 @@ import android.util.JsonToken
 import android.util.MalformedJsonException
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
@@ -191,6 +192,9 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
                 throw AnswerProblem(code)
             }
             return read(connection).also { isDone = true }
+        } catch (problem: IOException) {
+            signal?.throwIfCanceled()
+            throw problem
         } catch (problem: RuntimeException) {
             signal?.throwIfCanceled()
             throw OddAnswer(problem)
@@ -202,7 +206,7 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
 
     private fun HttpURLConnection.body(limit: Long): InputStream {
         if (contentLengthLong > limit) throw TooLarge()
-        return LimitedStream(inputStream, limit)
+        return WholeStream(inputStream, limit, contentLengthLong)
     }
 
     private companion object {
@@ -211,15 +215,18 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
     }
 }
 
-private class LimitedStream(input: InputStream, private var left: Long) : FilterInputStream(input) {
-    override fun read(): Int = super.read().also { if (it >= 0) count(1) }
+private class WholeStream(input: InputStream, private val limit: Long, private val length: Long) : FilterInputStream(input) {
+    private var done = 0L
+
+    override fun read(): Int = super.read().also { count(if (it < 0) -1 else 1) }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        super.read(buffer, offset, length).also { if (it > 0) count(it) }
+        super.read(buffer, offset, length).also(::count)
 
     private fun count(bytes: Int) {
-        left -= bytes
-        if (left < 0) throw TooLarge()
+        if (bytes < 0 && done < length) throw EOFException("The answer was cut off")
+        done += bytes.coerceAtLeast(0)
+        if (done > limit) throw TooLarge()
     }
 }
 

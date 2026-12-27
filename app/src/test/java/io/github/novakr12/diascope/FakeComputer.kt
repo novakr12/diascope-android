@@ -33,16 +33,14 @@ class FakeComputer(private val answer: (Question) -> Answer) : Closeable {
     val address = Address("localhost", server.localPort)
     val questions = CopyOnWriteArrayList<Question>()
 
-    init {
-        thread(isDaemon = true) {
-            while (!server.isClosed) {
-                val socket = try {
-                    server.accept()
-                } catch (_: IOException) {
-                    break
-                }
-                thread(isDaemon = true) { runCatching { socket.use(::serve) } }
+    private val accepting = thread(isDaemon = true) {
+        while (!server.isClosed) {
+            val socket = try {
+                server.accept()
+            } catch (_: IOException) {
+                break
             }
+            thread(isDaemon = true) { runCatching { socket.use(::serve) } }
         }
     }
 
@@ -68,7 +66,10 @@ class FakeComputer(private val answer: (Question) -> Answer) : Closeable {
         }
     }
 
-    override fun close() = server.close()
+    override fun close() {
+        server.close()
+        accepting.join()
+    }
 }
 
 fun picture(width: Int, height: Int, seed: Int): Bitmap {
