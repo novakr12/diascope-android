@@ -26,11 +26,15 @@ class Answer(
     constructor(text: String) : this(text.toByteArray())
 }
 
-class Question(val path: String, val headers: Map<String, String>)
+private const val TOKEN_HEADER = "X-Diascope-Token"
 
-class FakeComputer(private val answer: (Question) -> Answer) : Closeable {
+class Question(val path: String, val headers: Map<String, String>) {
+    val token: String? get() = headers[TOKEN_HEADER.lowercase()]
+}
+
+class FakeComputer(private val answer: (Question) -> Answer, token: String = "") : Closeable {
     private val server = ServerSocket(0, 50, InetAddress.getByName("localhost"))
-    val address = Address("localhost", server.localPort)
+    val address = Address("localhost", server.localPort, token)
     val questions = CopyOnWriteArrayList<Question>()
 
     private val accepting = thread(isDaemon = true) {

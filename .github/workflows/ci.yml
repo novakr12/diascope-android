@@ -49,6 +49,8 @@ jobs:
         with:
           repository: novakr12/diascope
           path: desktop
+      - name: Check that both apps test the same labels, folders and rows
+        run: cmp app/src/test/resources/same_everywhere.json desktop/tests/same_everywhere.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

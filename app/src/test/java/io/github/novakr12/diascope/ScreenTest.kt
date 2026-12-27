@@ -264,6 +264,41 @@ class ScreenTest {
     }
 
     @Test
+    fun anEndedLinkSaysSoAndANewOneKeepsThePhotos() {
+        var key = "first-key"
+        val computer = computer { question ->
+            when {
+                question.token != key -> Answer(code = 401)
+                question.path.startsWith("/api/thumb") -> Answer(jpeg(480, 360), "image/jpeg")
+                question.headers["if-none-match"] == "\"a\"" -> Answer(code = 304)
+                else -> Answer("""{"items":[["00000000000000aa",1749771000,1,4000,3000,-1]]}""".toByteArray(), headers = mapOf("ETag" to "\"a\""))
+            }
+        }
+        val activity = open()
+        val address = computer.address.copy(token = key)
+        activity.model.connect(address)
+        waitFor("photos") { activity.grid.photos?.size == 1 }
+
+        activity.model.connect(computer.address)
+        assertEquals(address, activity.model.address)
+
+        key = "second-key"
+        activity.model.load(Place.COMPUTER)
+        val ended = "The link to localhost is no longer valid. Press Share there and scan the code again. You see the last list."
+        waitFor("notice") { activity.text(R.id.noticeText) == ended }
+        assertNull(activity.text(R.id.noticeButton))
+
+        activity.model.connect(address.copy(token = key))
+        assertEquals(1, activity.grid.photos?.size)
+        waitFor("answer") { activity.text(R.id.noticeText) == null && computer.questions.last().token == key }
+        assertEquals(1, activity.grid.photos?.size)
+        assertEquals(activity.model.address, (activity.grid.gallery as ComputerGallery).address)
+        waitFor("saved") {
+            app.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("computer", "")!!.contains("token=second-key")
+        }
+    }
+
+    @Test
     fun aComputerThatIsOffSaysSoAndKeepsTheLastList() {
         val computer = sharingComputer()
         val activity = open()
@@ -509,6 +544,35 @@ class ScreenTest {
     }
 
     @Test
+    fun newPhotosOnTheComputerAppearByThemselves() {
+        var items = """["00000000000000aa",1749771000,1,4000,3000,-1]"""
+        val computer = computer { question ->
+            when {
+                "q=beach" in question.path -> Answer("""{"items":[]}""")
+                question.path.startsWith("/api/timeline") -> Answer("""{"items":[$items]}""")
+                else -> Answer(jpeg(480, 360), "image/jpeg")
+            }
+        }
+        val activity = open()
+        activity.model.connect(computer.address)
+        waitFor("photos") { activity.grid.photos?.size == 1 }
+        items += """,["00000000000000bb",1749770000,1,3000,4000,-1]"""
+        waitFor("end of the first answer") { activity.model.shelf(Place.COMPUTER).job?.isActive == false }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(46))
+        waitFor("new photo") { activity.grid.photos?.size == 2 }
+
+        activity.press(R.id.search)
+        assertEquals("Search photos, cameras…", activity.findViewById<EditText>(R.id.searchInput).hint)
+        activity.findViewById<EditText>(R.id.searchInput).setText("beach")
+        waitFor("empty search") { activity.text(R.id.messageText) == "Nothing here matches “beach”." }
+
+        val asked = computer.questions.size
+        activity.model.disappeared()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(200))
+        assertEquals(asked, computer.questions.size)
+    }
+
+    @Test
     fun arrowKeysAndEnterOpenAPhotoAndBackReturnsToIt() {
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         val activity = openWith()
@@ -564,6 +628,24 @@ class ScreenTest {
         screens.removeLast().saveInstanceState(saved).pause().stop().destroy()
         val next = open(saved = saved)
         waitFor("photos") { next.grid.photos?.size == 400 }
+        assertEquals(anchor.id, next.grid.anchor?.id)
+    }
+
+    @Test
+    fun whereYouWereSurvivesNewPhotosAfterARestart() {
+        allowAll()
+        val old = List(400) { phoneRow(it + 1L, 1_749_771_000_000 - it * 9_000_000L) }
+        phone.rows = old
+        val activity = open()
+        waitFor("photos") { activity.grid.photos?.size == 400 }
+        activity.grid.select(200)
+        val anchor = checkNotNull(activity.grid.anchor)
+        waitFor("saved list") { File(app.filesDir, "phone.list").exists() }
+        val saved = Bundle()
+        screens.removeLast().saveInstanceState(saved).pause().stop().destroy()
+        phone.rows = listOf(phoneRow(999, 1_749_772_000_000)) + old
+        val next = open(saved = saved)
+        waitFor("photos") { next.grid.photos?.size == 401 }
         assertEquals(anchor.id, next.grid.anchor?.id)
     }
 

@@ -20,6 +20,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
 
 private const val CONNECT_TIMEOUT = 5_000
 private const val READ_TIMEOUT = 15_000
@@ -34,6 +35,7 @@ private const val LONGEST_TEXT = 1_000
 private const val LONGEST_FILE_NAME = 80
 private const val ID_LENGTH = 16
 private const val JPEG = "image/jpeg"
+private const val TOKEN_HEADER = "X-Diascope-Token"
 
 class AnswerProblem(val code: Int) : IOException("The computer answered with $code")
 class OddAnswer(cause: Throwable? = null) : IOException("The computer sent an odd answer", cause)
@@ -43,6 +45,7 @@ class ComputerStatus(val photos: Int, val videos: Int, val root: String)
 
 class ComputerGallery(private val context: Context, val address: Address) : Gallery {
     private val originals by lazy { File(context.cacheDir, "originals") }
+    private val pin by lazy { Pin(address.cert) }
 
     override fun list(query: Query, known: Photos?): Photos {
         val kind = when (query.kind) {
@@ -115,11 +118,14 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         return SharedFile(uri, context.contentResolver.getType(uri) ?: "*/*")
     }
 
-    override fun video(photo: Photo): Pair<Uri, Map<String, String>> =
-        Uri.parse(address.url + originalPath(photo)) to mapOf(
-            "android-allow-cross-domain-redirect" to "0",
-            "Cache-Control" to "no-store",
-        )
+    override fun video(photo: Photo): Pair<Uri, Map<String, String>> {
+        if (address.cert.isNotEmpty()) pin.checkVideos()
+        return Uri.parse(address.url + originalPath(photo)) to buildMap {
+            put("android-allow-cross-domain-redirect", "0")
+            put("Cache-Control", "no-store")
+            if (address.token.isNotEmpty()) put(TOKEN_HEADER, address.token)
+        }
+    }
 
     private fun originalPath(photo: Photo) = "/api/original/${idText(photo.id)}?v=${photo.version}"
 
@@ -178,11 +184,13 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         read: (HttpURLConnection) -> T,
     ): T {
         val connection = URL(address.url + path).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        if (connection is HttpsURLConnection) pin.check(connection)
         connection.connectTimeout = CONNECT_TIMEOUT
         connection.readTimeout = READ_TIMEOUT
         connection.instanceFollowRedirects = false
         connection.useCaches = isCached
         if (tag.isNotEmpty()) connection.setRequestProperty("If-None-Match", tag)
+        if (address.token.isNotEmpty()) connection.setRequestProperty(TOKEN_HEADER, address.token)
         signal?.setOnCancelListener { closers.execute(connection::disconnect) }
         var isDone = false
         try {

@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+private const val TOKEN = "0123456789abcdef0123456789abcdef"
+private const val CERT = "fedcba9876543210fedcba9876543210"
+
 class AddressTest {
     @Test
     fun privateIpv4AddressesAreAccepted() {
@@ -129,5 +132,94 @@ class AddressTest {
     fun urlIsBuiltFromHostAndPort() {
         assertEquals("http://[fd7a::1]:80", Address("fd7a::1", 80).url)
         assertEquals("http://photo-pc:8420", Address("photo-pc", 8420).url)
+    }
+
+    @Test
+    fun plainAddressesHaveNoToken() {
+        for (text in listOf("192.168.1.20", "photo-pc:8420", "http://photo-pc:8420/")) {
+            val address = parseAddress(text)!!
+            assertEquals(text, "", address.token)
+            assertEquals(text, address.toString(), address.saved)
+        }
+    }
+
+    @Test
+    fun tokenizedShareUrlsAreAccepted() {
+        val accepted = listOf(
+            "http://192.168.1.20:8420/?token=$TOKEN&cert=$CERT",
+            "http://192.168.1.20:8420?token=$TOKEN&cert=$CERT",
+            "http://192.168.1.20:8420/share?token=$TOKEN&cert=$CERT",
+            "http://192.168.1.20:8420/?size=sm&token=$TOKEN&cert=$CERT&x=1",
+            "192.168.1.20:8420/?token=$TOKEN&cert=$CERT",
+            "http://photo-pc:8420/?token=$TOKEN&cert=$CERT#top",
+        )
+        for (text in accepted) {
+            val address = parseAddress(text)!!
+            assertEquals(text, TOKEN, address.token)
+            assertEquals(text, "host:port".let { if ("photo-pc" in text) "photo-pc:8420" else "192.168.1.20:8420" }, address.toString())
+        }
+    }
+
+    @Test
+    fun theTokenIsKeptOutOfTheVisibleAddress() {
+        val address = parseAddress("http://192.168.1.20:8420/?token=$TOKEN&cert=$CERT")!!
+        assertEquals("192.168.1.20:8420", address.toString())
+        assertEquals("https://192.168.1.20:8420", address.url)
+        assertEquals("192.168.1.20:8420", address.copy(token = "", cert = "").toString())
+        assertEquals("[fd7a::1]:8420", parseAddress("[fd7a::1]:8420/?token=$TOKEN&cert=$CERT")!!.toString())
+    }
+
+    @Test
+    fun savedRoundTripsThroughTheParser() {
+        val address = parseAddress("http://192.168.1.20:8420/?token=$TOKEN&cert=$CERT")!!
+        assertEquals("http://192.168.1.20:8420/open#token=$TOKEN&cert=$CERT", address.saved)
+        assertEquals(address, parseAddress(address.saved))
+        assertEquals(TOKEN, parseAddress(address.saved)?.token)
+        val gated = Address("photo-pc", 8420, TOKEN, CERT)
+        assertEquals(gated, parseAddress(gated.saved))
+        val ipv6 = Address("fd7a::1", 80, TOKEN, CERT)
+        assertEquals("http://[fd7a::1]:80/open#token=$TOKEN&cert=$CERT", ipv6.saved)
+        assertEquals(ipv6, parseAddress(ipv6.saved))
+    }
+
+    @Test
+    fun aLinkWithACertificateIsEncrypted() {
+        val link = "http://192.168.1.20:8420/open#token=$TOKEN&cert=$CERT"
+        val address = parseAddress(link)!!
+        assertEquals(Address("192.168.1.20", 8420, TOKEN, CERT), address)
+        assertEquals("https://192.168.1.20:8420", address.url)
+        assertEquals(link, address.saved)
+        for (cert in listOf("short", CERT.uppercase(), CERT + "0", "g".repeat(32))) {
+            assertNull(cert, parseAddress("http://192.168.1.20:8420/open#token=$TOKEN&cert=$cert"))
+        }
+        for (rest in listOf("cert=$CERT", "token=$TOKEN", "token=$TOKEN&", "token=$TOKEN&cert=")) {
+            assertNull(rest, parseAddress("http://192.168.1.20:8420/open#$rest"))
+        }
+    }
+
+    @Test
+    fun tokenCaseIsKept() {
+        assertEquals("AbCdEf_1234-x", parseAddress("http://192.168.1.20/?token=AbCdEf_1234-x&cert=$CERT")?.token)
+    }
+
+    @Test
+    fun badTokensAreRefused() {
+        val refused = listOf(
+            "http://192.168.1.20:8420/?token=short&cert=$CERT",
+            "http://192.168.1.20:8420/?token=${"a".repeat(129)}&cert=$CERT",
+            "http://192.168.1.20:8420/?token=abc%2Fdefghij&cert=$CERT",
+            "http://192.168.1.20:8420/?token=abc+defghij&cert=$CERT",
+            "http://192.168.1.20:8420/?token=abc.defghij&cert=$CERT",
+            "http://192.168.1.20:8420/?token=abc/defghij&cert=$CERT",
+            "http://192.168.1.20:8420/?token=abc%20defghij&cert=$CERT",
+        )
+        refused.forEach { text -> assertNull(text, parseAddress(text)) }
+    }
+
+    @Test
+    fun anEmptyTokenIsNoToken() {
+        val address = parseAddress("http://192.168.1.20:8420/?token=")!!
+        assertEquals("", address.token)
+        assertEquals("192.168.1.20:8420", address.saved)
     }
 }

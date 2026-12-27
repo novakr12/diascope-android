@@ -55,7 +55,7 @@ class Photos(
             if (ids[index] == id) return index
             index++
         }
-        return -1
+        return ids.indexOf(id)
     }
 
     fun positionOrOlder(id: Long, time: Long): Int {

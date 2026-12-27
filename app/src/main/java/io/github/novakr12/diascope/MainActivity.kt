@@ -263,7 +263,7 @@ class MainActivity : ComponentActivity() {
             shownListing = null
             return
         }
-        if (place == shownPlace && listing == shownListing) return
+        if (place == shownPlace && listing == shownListing && gallery === grid.gallery) return
         val isSameList = place == shownPlace && listing.query == shownListing?.query
         val anchor = if (place != shownPlace || shownListing == null) model.shelf(place).anchor else null
         grid.show(gallery, listing.photos, isSameList, anchor)
@@ -310,12 +310,14 @@ class MainActivity : ComponentActivity() {
             Problem.TOO_OLD -> getString(R.string.too_old_title)
             Problem.ODD_ANSWER -> getString(R.string.odd_answer_title)
             Problem.NO_PHOTOS -> getString(R.string.no_list_title)
+            Problem.EXPIRED -> getString(R.string.problem_expired_title)
         }
         val text = when (problem) {
             Problem.NO_ANSWER -> R.string.no_answer_text
             Problem.TOO_OLD -> R.string.too_old_text
             Problem.ODD_ANSWER -> R.string.odd_answer_text
             Problem.NO_PHOTOS -> R.string.no_list_text
+            Problem.EXPIRED -> R.string.problem_expired
         }
         return Message(
             title,
@@ -342,8 +344,10 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun emptyMessage(place: Place, query: Query) = when {
-        query.search.isNotEmpty() ->
-            Message(getString(R.string.no_match_title), getString(R.string.no_match_text, query.search))
+        query.search.isNotEmpty() -> {
+            val text = if (place == Place.PHONE) R.string.no_match_phone else R.string.no_match_computer
+            Message(getString(R.string.no_match_title), getString(text, query.search))
+        }
         query != Query() ->
             Message(getString(R.string.no_match_title), getString(R.string.empty_filter), R.string.show_all, ::showEverything)
         place == Place.PHONE -> Message(getString(R.string.empty_title), getString(R.string.empty_phone))
@@ -369,15 +373,18 @@ class MainActivity : ComponentActivity() {
         val hasPhotos = !messagePanel.isVisible && state.gallery != null
         val isPartial = place == Place.PHONE && model.access.value == Access.CHOSEN
         val isOld = place == Place.COMPUTER && hasPhotos && state.problem != null
+        val isExpired = state.problem == Problem.EXPIRED
         notice.isVisible = isPartial || isOld
         val text = findViewById<TextView>(R.id.noticeText)
         val button = findViewById<TextView>(R.id.noticeButton)
+        button.isVisible = isPartial || !isExpired
         if (isPartial) {
             text.setText(R.string.chosen_text)
             button.setText(R.string.choose_more)
             button.setOnClickListener { askPermission() }
         } else if (isOld) {
-            text.text = getString(R.string.old_list, model.address?.host.orEmpty())
+            val reason = if (isExpired) R.string.expired_list else R.string.old_list
+            text.text = getString(reason, model.address?.host.orEmpty())
             button.setText(R.string.try_again)
             button.setOnClickListener { model.load(Place.COMPUTER) }
         }
@@ -417,6 +424,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openSearch() {
+        searchInput.setHint(if (model.place.value == Place.PHONE) R.string.search_phone else R.string.search_computer)
         normalBar.isVisible = false
         searchBar.fade(true)
         searchInput.requestFocus()
@@ -514,11 +522,12 @@ class MainActivity : ComponentActivity() {
         val link = intent.data ?: return
         if (link.scheme != "diascope" || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         setIntent(Intent(this, MainActivity::class.java))
-        val address = if (link.isHierarchical) link.getQueryParameter("address")?.let(::parseAddress) else null
-        if (address == null) {
+        fun value(name: String) = if (link.isHierarchical) link.getQueryParameter(name).orEmpty().trim() else ""
+        val known = parseAddress(value("address"))?.withKey(value("token"), value("cert"))
+        if (known == null) {
             AlertDialog.Builder(this).setMessage(R.string.bad_link).setPositiveButton(R.string.ok, null).show()
         } else {
-            ask(address)
+            ask(known)
         }
     }
 

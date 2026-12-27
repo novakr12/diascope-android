@@ -24,12 +24,14 @@ A calm, fast viewer for the photos and videos on your phone and on your computer
 ## Connect to the computer
 
 1. Open Diascope on the computer and press **Share**.
-2. Scan the code with the camera of your phone. The gallery opens in the browser.
-3. Press **Open in app** there. Diascope asks before it connects.
+2. Scan the code with the camera of your phone. A page opens in the browser.
+3. Press **Open in the Diascope app** there. Diascope asks before it connects.
 
-Or press **Computer** in the app and type the address, for example `192.168.1.20` or `photo-pc`. Without a port the app uses 8420.
+Or copy the link on the computer, press **Computer** in the app and paste it. The address alone is enough only for a Diascope server without a key (`diascope --serve`), for example `192.168.1.20` or `photo-pc`. Without a port the app uses 8420.
 
-The phone and the computer must be in the same network, or both in your Tailscale network. The app connects only to addresses in your own network. The connection is not encrypted, so use it only in a network you trust. The app never changes or deletes anything on the computer.
+The link stays valid until you turn sharing off. After that, scan the code again.
+
+The phone and the computer must be in the same network, or both in your Tailscale network. The app connects only to addresses in your own network. The connection is encrypted, and the app accepts only the computer whose code you scanned. In a network you do not trust, copy the link instead of scanning the code. The connection to a server without a key is not encrypted. The app never changes or deletes anything on the computer.
 
 If the computer is off, you still see the last list.
 

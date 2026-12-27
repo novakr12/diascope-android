@@ -139,8 +139,8 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     fun show(gallery: Gallery, photos: Photos, keepsPlace: Boolean, anchor: Anchor?) {
         wanted = photos
         wantedGallery = gallery
-        wantedAnchor = anchor
-        this.keepsPlace = keepsPlace
+        wantedAnchor = anchor ?: wantedAnchor.takeIf { keepsPlace }
+        this.keepsPlace = this.keepsPlace && keepsPlace
         layOut()
     }
 
@@ -164,6 +164,8 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         if (width <= 0) return
         layoutJob?.cancel()
         if (old != null && old.photos === photos && old.width == width) {
+            this.gallery = gallery
+            invalidate()
             wantedAnchor = null
             keepsPlace = true
             return setScroll(scroll)

@@ -13,15 +13,27 @@ private val NAME = Regex("[a-z0-9_-]+(\\.[a-z0-9_-]+)*")
 private val NUMBER = Regex("[0-9]+|0x[0-9a-f]*")
 private val IPV4 = Regex("(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}")
 private val IPV6 = Regex("[0-9a-f:.]*:[0-9a-f:.]*:[0-9a-f:.]*")
+private val TOKEN = Regex("[A-Za-z0-9_-]{8,128}")
+private val CERT = Regex("[0-9a-f]{32}")
 
-data class Address(val host: String, val port: Int) {
-    val url get() = "http://$this"
+data class Address(val host: String, val port: Int, val token: String = "", val cert: String = "") {
+    val url get() = if (cert.isEmpty()) "http://$this" else "https://$this"
+
+    val saved
+        get() = if (token.isEmpty()) toString() else "http://$this/open#token=$token&cert=$cert"
+
+    fun withKey(token: String, cert: String): Address? = when {
+        token.isEmpty() && cert.isEmpty() -> this
+        TOKEN.matches(token) && CERT.matches(cert) -> copy(token = token, cert = cert)
+        else -> null
+    }
 
     override fun toString() = if (':' in host) "[$host]:$port" else "$host:$port"
 }
 
 fun parseAddress(text: String): Address? {
-    val address = text.trim().lowercase()
+    val trimmed = text.trim()
+    val address = trimmed.lowercase()
     if ("://" in address && !address.startsWith("http://")) return null
     val authority = address.removePrefix("http://").takeWhile { it !in "/?#" }
     val host: String
@@ -43,8 +55,15 @@ fun parseAddress(text: String): Address? {
     }
     val number = if (port.isEmpty()) DEFAULT_PORT else port.drop(1).toIntOrNull() ?: return null
     if (number !in 1..65_535 || '+' in port || !isPrivateHost(host)) return null
-    return Address(host, number)
+    return Address(host, number).withKey(valueOf(trimmed, "token"), valueOf(trimmed, "cert"))
 }
+
+private fun valueOf(link: String, name: String): String =
+    link.split('?', '#', '&').drop(1)
+        .firstOrNull { it.substringBefore('=').lowercase() == name }
+        ?.substringAfter('=', "")
+        ?.trim()
+        .orEmpty()
 
 private fun isPrivateHost(host: String): Boolean = when {
     ':' in host -> IPV6.matches(host) && isPrivateIpv6(host)

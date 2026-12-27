@@ -8,6 +8,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -25,6 +26,7 @@ import kotlin.concurrent.thread
 
 private const val LIST =
     """{"items":[["ffffffffffffffff",1749771000,1749771000123456789,4000,3000,-1],["0000000000000001",0,5,0,0,0]]}"""
+private const val TOKEN = "0123456789abcdef0123456789abcdef"
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -33,11 +35,11 @@ class ComputerTest {
     private val opened = mutableListOf<FakeComputer>()
     private val photo = Photo(0xabc, 1_749_771_000, 7, 4000, 3000, NOT_A_VIDEO)
 
-    private fun computer(answer: (Question) -> Answer) = FakeComputer(answer).also(opened::add)
+    private fun computer(token: String = "", answer: (Question) -> Answer) = FakeComputer(answer, token).also(opened::add)
 
     private fun galleryOf(computer: FakeComputer) = ComputerGallery(RuntimeEnvironment.getApplication(), computer.address)
 
-    private fun gallery(answer: (Question) -> Answer) = galleryOf(computer(answer))
+    private fun gallery(answer: (Question) -> Answer) = galleryOf(computer(answer = answer))
 
     private fun ComputerGallery.thumbnail() = thumbnail(photo, 100, 75, CancellationSignal())
 
@@ -70,6 +72,42 @@ class ComputerTest {
             val problem = assertThrows(AnswerProblem::class.java) { gallery { Answer(code = code) }.list(Query(), null) }
             assertEquals(code, problem.code)
         }
+    }
+
+    @Test
+    fun theShareTokenTravelsWithEveryRequest() {
+        val computer = computer(TOKEN) { question ->
+            when {
+                question.path.startsWith("/api/timeline") -> Answer(LIST)
+                question.path.startsWith("/api/status") -> Answer("""{"total_photos":7,"total_videos":2,"root":"/home/ana"}""")
+                else -> Answer(jpeg(200, 150), "image/jpeg")
+            }
+        }
+        val gallery = galleryOf(computer)
+        gallery.list(Query(), null)
+        assertEquals(7, gallery.status().photos)
+        assertEquals(100 to 75, gallery.thumbnail().let { bitmap -> bitmap.width to bitmap.height })
+        assertEquals(
+            mapOf("/api/timeline" to TOKEN, "/api/status" to TOKEN, "/api/thumb/0000000000000abc" to TOKEN),
+            computer.questions.associate { it.path.substringBefore('?') to it.token },
+        )
+        val (uri, headers) = gallery.video(photo)
+        assertEquals("http://${computer.address}/api/original/0000000000000abc?v=7", uri.toString())
+        assertEquals(TOKEN, headers["X-Diascope-Token"])
+
+        val plain = computer { Answer(LIST) }
+        galleryOf(plain).list(Query(), null)
+        assertNull(plain.questions.single().token)
+    }
+
+    @Test
+    fun aRefusedTokenIsA401Problem() {
+        val gallery = gallery { Answer(code = 401) }
+        assertEquals(401, assertThrows(AnswerProblem::class.java) { gallery.list(Query(), null) }.code)
+        assertEquals(401, assertThrows(AnswerProblem::class.java) { gallery.status() }.code)
+        assertEquals(401, assertThrows(AnswerProblem::class.java) { gallery.folders() }.code)
+        assertEquals(401, assertThrows(AnswerProblem::class.java) { gallery.details(photo) }.code)
+        assertEquals(401, assertThrows(AnswerProblem::class.java) { gallery.thumbnail() }.code)
     }
 
     @Test

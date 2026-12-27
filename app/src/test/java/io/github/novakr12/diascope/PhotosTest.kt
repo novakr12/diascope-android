@@ -28,7 +28,8 @@ class PhotosTest {
         for (index in 0 until photos.size) {
             assertEquals(index, photos.positionOf(photos.ids[index], photos.takenAt[index]))
         }
-        assertEquals(-1, photos.positionOf(1, 50))
+        assertEquals(-1, photos.positionOf(99, 50))
+        assertEquals("the date changed", 1, photos.positionOf(photos.ids[1], 50))
         assertEquals(3, photos.positionOrOlder(99, 90))
         assertEquals(5, photos.positionOrOlder(99, 40))
         assertEquals(0, photos.positionOrOlder(99, 1_000))

@@ -15,21 +15,25 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.security.cert.CertificateException
 
 private const val CHANGES_PAUSE = 1_500L
+private const val COMPUTER_PAUSE = 45_000L
 private const val SETTINGS = "settings"
 private const val COMPUTER = "computer"
 private const val PLACE = "place"
 
 enum class Place { PHONE, COMPUTER }
 
-enum class Problem { NO_ANSWER, TOO_OLD, ODD_ANSWER, NO_PHOTOS }
+enum class Problem { NO_ANSWER, TOO_OLD, ODD_ANSWER, NO_PHOTOS, EXPIRED }
 
 data class Listing(val query: Query, val photos: Photos)
 
@@ -76,6 +80,14 @@ class GalleryModel(private val app: Application) : ViewModel() {
             }
         }
         viewModelScope.launch {
+            combine(isVisible, place) { isVisible, place -> isVisible && place == Place.COMPUTER }.collectLatest { isShown ->
+                while (isShown) {
+                    delay(COMPUTER_PAUSE)
+                    if (shelf(Place.COMPUTER).job?.isActive != true) load(Place.COMPUTER)
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.Main) {
             val settings = withContext(disk) { settings().all }
             if (place.value == null) {
                 place.value = Place.entries.find { it.name == settings[PLACE] } ?: Place.PHONE
@@ -128,10 +140,13 @@ class GalleryModel(private val app: Application) : ViewModel() {
     }
 
     fun connect(address: Address) {
-        if (address != this.address) {
-            forgetComputer()
+        val old = this.address
+        val isSameComputer = old.toString() == address.toString()
+        val isKnown = address == old || isSameComputer && address.token.isEmpty()
+        if (!isKnown) {
+            if (!isSameComputer) forgetComputer()
             useComputer(address)
-            viewModelScope.launch(disk) { settings().edit { putString(COMPUTER, address.toString()) } }
+            viewModelScope.launch(disk) { settings().edit { putString(COMPUTER, address.saved) } }
         }
         choose(Place.COMPUTER)
     }
@@ -151,7 +166,7 @@ class GalleryModel(private val app: Application) : ViewModel() {
 
     private fun useComputer(address: Address) {
         val state = shelf(Place.COMPUTER).state
-        state.value = state.value.copy(gallery = ComputerGallery(app, address))
+        state.value = state.value.copy(gallery = ComputerGallery(app, address), problem = null)
         if (place.value == Place.COMPUTER) load(Place.COMPUTER)
     }
 
@@ -194,6 +209,8 @@ class GalleryModel(private val app: Application) : ViewModel() {
     private fun describe(gallery: Gallery, problem: IOException) = when {
         gallery is PhoneGallery -> Problem.NO_PHOTOS
         problem is AnswerProblem && problem.code == HttpURLConnection.HTTP_NOT_FOUND -> Problem.TOO_OLD
+        problem is AnswerProblem && problem.code == HttpURLConnection.HTTP_UNAUTHORIZED -> Problem.EXPIRED
+        generateSequence<Throwable>(problem) { it.cause }.any { it is CertificateException } -> Problem.EXPIRED
         problem is AnswerProblem || problem is OddAnswer || problem is TooLarge -> Problem.ODD_ANSWER
         else -> Problem.NO_ANSWER
     }
