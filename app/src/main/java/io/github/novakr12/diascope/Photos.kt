@@ -71,6 +71,21 @@ class Photos(
             heights.contentEquals(other.heights) &&
             durations.contentEquals(other.durations)
 
+    fun filterByIds(selected: Set<String>): Photos {
+        val indices = (0 until size).filter { ids[it].toString() in selected }
+        fun of(column: LongArray) = LongArray(indices.size) { column[indices[it]] }
+        fun of(column: IntArray) = IntArray(indices.size) { column[indices[it]] }
+        return Photos(
+            of(ids),
+            of(takenAt),
+            of(versions),
+            of(widths),
+            of(heights),
+            of(durations),
+            tag,
+        )
+    }
+
     fun writeTo(file: File) {
         val tagBytes = tag.toByteArray()
         val body = ByteBuffer.allocate(size * BYTES_PER_PHOTO + tagBytes.size)

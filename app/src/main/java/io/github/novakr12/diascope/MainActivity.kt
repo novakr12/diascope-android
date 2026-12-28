@@ -51,6 +51,7 @@ private const val THEME_LIGHT = "light"
 private const val GRID_COMPACT = "compact"
 private const val GRID_NORMAL = "normal"
 private const val GRID_LARGE = "large"
+private const val FAVORITES_ONLY_ID = 100
 
 class MainActivity : ComponentActivity() {
     private val model: GalleryModel by viewModels {
@@ -80,10 +81,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var secondButton: TextView
     private lateinit var spinner: View
 
+    private lateinit var favorites: FavoritesStore
     private var viewer: Viewer? = null
     private var insets = Rect()
     private var shownPlace: Place? = null
     private var shownListing: Listing? = null
+    private var shownPhotos: Photos? = null
+    private var shownFavoritesOnly = false
+    private var favoritesOnly = false
     private var spinnerJob: Job? = null
     private var searchJob: Job? = null
     private var folderName = ""

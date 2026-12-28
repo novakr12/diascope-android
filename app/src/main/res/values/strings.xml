@@ -73,6 +73,8 @@
     <string name="share">Share</string>
     <string name="selected_count">%d selected</string>
     <string name="clear_selection">Clear selection</string>
+    <string name="favorite">Favorite</string>
+    <string name="favorites_only">Favorites only</string>
     <string name="open_with">Open with another app</string>
     <string name="details">Details</string>
     <string name="play">Play</string>

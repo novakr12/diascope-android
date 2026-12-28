@@ -61,6 +61,8 @@ class Viewer(
     private val seekBar: SeekBar = root.findViewById(R.id.seekBar)
     private val videoTime: TextView = root.findViewById(R.id.videoTime)
     private val videoProblem: View = root.findViewById(R.id.videoProblem)
+    private val favoriteButton: TextView = root.findViewById(R.id.favorite)
+    private val favorites = FavoritesStore(activity)
     private val window = WindowCompat.getInsetsController(activity.window, root)
 
     private var gallery: Gallery? = null
@@ -75,9 +77,11 @@ class Viewer(
     private var isSeeking = false
     private var areBarsShown = true
     private var resumeAt = -1
+    private var favoriteShownId: Long? = null
 
     var isOpen = false
         private set
+    var onFavoriteChanged: () -> Unit = {}
     val photo: Photo? get() = photos?.let { if (stage.index in 0 until it.size) it[stage.index] else null }
     val videoPosition get() = video?.takeIf { it.duration > 0 }?.currentPosition ?: maxOf(resumeAt, 0)
 
@@ -93,6 +97,7 @@ class Viewer(
         root.findViewById<View>(R.id.share).setOnClickListener { send(isOpening = false) }
         root.findViewById<View>(R.id.openWith).setOnClickListener { send(isOpening = true) }
         root.findViewById<View>(R.id.info).setOnClickListener { showDetails() }
+        favoriteButton.setOnClickListener { toggleFavorite() }
         playButton.setOnClickListener { togglePlaying() }
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, isFromUser: Boolean) {
@@ -216,6 +221,25 @@ class Viewer(
         behind.isInvisible = isOpen && strength == 1f
         videoHolder.translationX = stage.offset + stage.pullX
         videoHolder.translationY = stage.pullY
+        showFavorite()
+    }
+
+    private fun showFavorite() {
+        val photo = photo ?: return
+        if (photo.id == favoriteShownId) return
+        favoriteShownId = photo.id
+        val starred = favorites.isStarred(photo.id.toString())
+        favoriteButton.text = if (starred) "★" else "☆"
+        val color = if (starred) R.color.favorite else R.color.viewer_text
+        favoriteButton.setTextColor(activity.getColor(color))
+    }
+
+    private fun toggleFavorite() {
+        val photo = photo ?: return
+        favorites.toggle(photo.id.toString())
+        favoriteShownId = null
+        showFavorite()
+        onFavoriteChanged()
     }
 
     private fun startVideo(isPlaying: Boolean) {

@@ -64,6 +64,19 @@
             android:textColor="@color/viewer_text"
             android:textSize="15sp" />
 
+        <TextView
+            android:id="@+id/favorite"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="@string/favorite"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="☆"
+            android:textColor="@color/viewer_text"
+            android:textSize="20sp" />
+
         <ImageButton
             android:id="@+id/share"
             style="@style/ViewerButton"

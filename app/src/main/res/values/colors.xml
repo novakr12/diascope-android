@@ -21,4 +21,5 @@
     <color name="viewer_bar">#B308080A</color>
     <color name="viewer_text">#EDEDF0</color>
     <color name="viewer_muted">#A2A2AC</color>
+    <color name="favorite">#FBBF24</color>
 </resources>

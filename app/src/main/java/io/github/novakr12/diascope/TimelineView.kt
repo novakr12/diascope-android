@@ -50,6 +50,12 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     var onOpen: (index: Int) -> Unit = {}
     var onShown: (Photos) -> Unit = {}
     var onSelectionChanged: (count: Int) -> Unit = {}
+    var starredIds: Set<String> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
 
     private val selectedIndices = linkedSetOf<Int>()
     val selectionCount get() = selectedIndices.size
@@ -357,6 +363,10 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
                 fill.color = ring.color
                 canvas.drawCircle(cx, cy, radius, fill)
             }
+            if (photos.ids[index].toString() in starredIds) {
+                fill.color = starColor
+                canvas.drawCircle(target.left + 10 * density, target.top + 10 * density, 4 * density, fill)
+            }
         }
     }
 
@@ -365,6 +375,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     private val badgeColor = color(R.color.badge)
     private val panelColor = color(R.color.panel)
     private val knobColor = color(R.color.muted)
+    private val starColor = 0xFFFBBF24.toInt()
 
     private fun crop(bitmap: Bitmap) {
         val scale = max(target.width().toFloat() / bitmap.width, target.height().toFloat() / bitmap.height)
