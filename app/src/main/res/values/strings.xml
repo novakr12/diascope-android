@@ -33,7 +33,11 @@
     <string name="empty_filter">There are no photos or videos here.</string>
     <string name="show_all">Show everything</string>
     <string name="connect_title">See the photos on your computer</string>
-    <string name="connect_text">Open Diascope on the computer, press Share and scan the code with the camera of this phone. Or copy the link there and paste it here.</string>
+    <string name="connect_text">Open Diascope on the computer, press Share and scan the code. Or paste the link here.</string>
+    <string name="scan_qr">Scan QR code</string>
+    <string name="scan_hint">Point at the QR code in Diascope on your computer</string>
+    <string name="camera_denied">Camera permission is needed to scan the code.</string>
+    <string name="camera_unavailable">Camera is not available.</string>
     <string name="address_hint">192.168.1.20</string>
     <string name="address_wrong">This is not a complete link or an address in your own network. Copy the link on the computer again.</string>
     <string name="connect">Connect</string>
@@ -91,4 +95,18 @@
     <string name="detail_iso">ISO</string>
     <string name="detail_name">File</string>
     <string name="detail_path">Folder</string>
+    <string name="settings">Settings</string>
+    <string name="theme_label">Appearance</string>
+    <string name="theme_system">System</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="grid_size_label">Grid size</string>
+    <string name="grid_compact">Compact</string>
+    <string name="grid_normal">Normal</string>
+    <string name="grid_large">Large</string>
+    <string name="cache_label">Cache</string>
+    <string name="cache_size">%s cached</string>
+    <string name="clear_cache">Clear cache</string>
+    <string name="cache_cleared">Cache cleared</string>
+    <string name="close">Close</string>
 </resources>

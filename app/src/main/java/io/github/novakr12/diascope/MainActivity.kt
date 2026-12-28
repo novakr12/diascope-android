@@ -2,7 +2,9 @@ package io.github.novakr12.diascope
 
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
@@ -14,7 +16,6 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.PopupMenu
-import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -31,19 +32,32 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 private const val SEARCH_WAIT = 200L
 private const val SPINNER_WAIT = 400L
+private const val SETTINGS = "settings"
+private const val THEME = "theme"
+private const val GRID_SIZE = "grid_size"
+private const val THEME_SYSTEM = "system"
+private const val THEME_DARK = "dark"
+private const val THEME_LIGHT = "light"
+private const val GRID_COMPACT = "compact"
+private const val GRID_NORMAL = "normal"
+private const val GRID_LARGE = "large"
 
 class MainActivity : ComponentActivity() {
     private val model: GalleryModel by viewModels {
         viewModelFactory { initializer { GalleryModel(application) } }
     }
     private val app get() = application as DiascopeApp
+    private val settings get() = getSharedPreferences(SETTINGS, MODE_PRIVATE)
 
     private lateinit var main: View
     private lateinit var grid: TimelineView
@@ -88,6 +102,15 @@ class MainActivity : ComponentActivity() {
         render()
     }
 
+    private val qrScanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val text = result.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT).orEmpty()
+        val address = parseScannedAddress(text) ?: return@registerForActivityResult
+        viewer?.finish()
+        keepAnchor()
+        model.connect(address)
+    }
+
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             when {
@@ -98,6 +121,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        val night = when (newBase.getSharedPreferences(SETTINGS, MODE_PRIVATE).getString(THEME, THEME_SYSTEM)) {
+            THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
+            THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            else -> return super.attachBaseContext(newBase)
+        }
+        val configuration = Configuration(newBase.resources.configuration)
+        configuration.uiMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         useFullRefreshRate()
@@ -105,6 +139,7 @@ class MainActivity : ComponentActivity() {
         setContentView(R.layout.activity_main)
         main = findViewById(R.id.main)
         grid = findViewById(R.id.grid)
+        grid.setScale(gridScale(settings.getString(GRID_SIZE, GRID_NORMAL)))
         places = findViewById(R.id.places)
         normalBar = findViewById(R.id.normalBar)
         searchBar = findViewById(R.id.searchBar)
@@ -223,6 +258,7 @@ class MainActivity : ComponentActivity() {
         }
         filterButton.setOnClickListener { showKinds() }
         foldersButton.setOnClickListener { showFolders() }
+        findViewById<View>(R.id.settings).setOnClickListener { showSettings() }
         findViewById<View>(R.id.filtersClear).setOnClickListener { showEverything() }
         addressInput.setOnEditorActionListener { _, _, _ ->
             connect()
@@ -319,6 +355,16 @@ class MainActivity : ComponentActivity() {
             Problem.NO_PHOTOS -> R.string.no_list_text
             Problem.EXPIRED -> R.string.problem_expired
         }
+        if (problem == Problem.EXPIRED) {
+            return Message(
+                title,
+                getString(text),
+                R.string.scan_qr,
+                ::openScanner,
+                R.string.change_address,
+                ::changeComputer,
+            )
+        }
         return Message(
             title,
             getString(text),
@@ -340,6 +386,8 @@ class MainActivity : ComponentActivity() {
         getString(R.string.connect_text),
         R.string.connect,
         ::connect,
+        R.string.scan_qr,
+        ::openScanner,
         asksAddress = true,
     )
 
@@ -377,7 +425,7 @@ class MainActivity : ComponentActivity() {
         notice.isVisible = isPartial || isOld
         val text = findViewById<TextView>(R.id.noticeText)
         val button = findViewById<TextView>(R.id.noticeButton)
-        button.isVisible = isPartial || !isExpired
+        button.isVisible = isPartial || isOld
         if (isPartial) {
             text.setText(R.string.chosen_text)
             button.setText(R.string.choose_more)
@@ -385,8 +433,14 @@ class MainActivity : ComponentActivity() {
         } else if (isOld) {
             val reason = if (isExpired) R.string.expired_list else R.string.old_list
             text.text = getString(reason, model.address?.host.orEmpty())
-            button.setText(R.string.try_again)
-            button.setOnClickListener { model.load(Place.COMPUTER) }
+            if (isExpired) {
+                button.isVisible = true
+                button.setText(R.string.scan_qr)
+                button.setOnClickListener { openScanner() }
+            } else {
+                button.setText(R.string.try_again)
+                button.setOnClickListener { model.load(Place.COMPUTER) }
+            }
         }
     }
 
@@ -449,6 +503,11 @@ class MainActivity : ComponentActivity() {
         searchInput.clearFocus()
     }
 
+    private fun openScanner() {
+        hideKeyboard()
+        qrScanner.launch(Intent(this, QrScannerActivity::class.java))
+    }
+
     private fun showKinds() {
         val place = model.place.value ?: return
         val query = model.shelf(place).state.value.query
@@ -507,6 +566,7 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton(R.string.cancel, null)
             .setNeutralButton(R.string.remove) { _, _ -> model.forgetComputer() }
             .show()
+        view.findViewById<View>(R.id.scanQrButton).setOnClickListener { dialog.dismiss(); openScanner() }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val address = parseAddress(input.text.toString())
             if (address == null) {
@@ -636,5 +696,75 @@ class MainActivity : ComponentActivity() {
         restored = null
         val index = photos.positionOf(saved.getLong("photoId"), saved.getLong("photoTime"))
         if (index >= 0) openViewer(index, isAnimated = false, saved.getInt("videoPosition"))
+    }
+
+    private fun gridScale(name: String?): Float = when (name) {
+        GRID_COMPACT -> 0.75f
+        GRID_LARGE -> 1.35f
+        else -> 1f
+    }
+
+    private fun showSettings() {
+        val view = layoutInflater.inflate(R.layout.dialog_settings, null)
+        val themeGroup = view.findViewById<RadioGroup>(R.id.themeGroup)
+        val gridGroup = view.findViewById<RadioGroup>(R.id.gridGroup)
+        val cacheSizeText = view.findViewById<TextView>(R.id.cacheSizeText)
+        val clearCacheButton = view.findViewById<View>(R.id.clearCacheButton)
+        when (settings.getString(THEME, THEME_SYSTEM)) {
+            THEME_DARK -> themeGroup.check(R.id.themeDark)
+            THEME_LIGHT -> themeGroup.check(R.id.themeLight)
+            else -> themeGroup.check(R.id.themeSystem)
+        }
+        when (settings.getString(GRID_SIZE, GRID_NORMAL)) {
+            GRID_COMPACT -> gridGroup.check(R.id.gridCompact)
+            GRID_LARGE -> gridGroup.check(R.id.gridLarge)
+            else -> gridGroup.check(R.id.gridNormal)
+        }
+        question?.dismiss()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.settings)
+            .setView(view)
+            .setPositiveButton(R.string.close, null)
+            .show()
+        question = dialog
+        themeGroup.setOnCheckedChangeListener { _, id ->
+            val chosen = when (id) {
+                R.id.themeDark -> THEME_DARK
+                R.id.themeLight -> THEME_LIGHT
+                else -> THEME_SYSTEM
+            }
+            if (chosen == settings.getString(THEME, THEME_SYSTEM)) return@setOnCheckedChangeListener
+            settings.edit().putString(THEME, chosen).apply()
+            dialog.dismiss()
+            recreate()
+        }
+        gridGroup.setOnCheckedChangeListener { _, id ->
+            val chosen = when (id) {
+                R.id.gridCompact -> GRID_COMPACT
+                R.id.gridLarge -> GRID_LARGE
+                else -> GRID_NORMAL
+            }
+            settings.edit().putString(GRID_SIZE, chosen).apply()
+            grid.setScale(gridScale(chosen))
+        }
+        lifecycleScope.launch {
+            val bytes = withContext(Dispatchers.IO) { dirSize(cacheDir) }
+            cacheSizeText.text = getString(R.string.cache_size, sizeLabel(bytes))
+        }
+        clearCacheButton.setOnClickListener {
+            clearCacheButton.isEnabled = false
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                app.thumbnails.trimTo(0)
+                grid.invalidate()
+                cacheSizeText.text = getString(R.string.cache_cleared)
+            }
+        }
+    }
+
+    private fun dirSize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        val files = dir.listFiles() ?: return 0L
+        return files.sumOf { if (it.isFile) it.length() else dirSize(it) }
     }
 }

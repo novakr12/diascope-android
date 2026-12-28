@@ -7,7 +7,7 @@ import kotlin.math.roundToInt
 private const val FALLBACK_ASPECT = 4f / 3
 private const val UNDATED = -1L
 
-class Spacing(private val density: Float, textScale: Float) {
+class Spacing(private val density: Float, textScale: Float, private val scale: Float = 1f) {
     val gutter = pixels(3f)
     val dayHead = pixels(36f * textScale)
     val monthTitle = pixels(34f * textScale)
@@ -18,7 +18,8 @@ class Spacing(private val density: Float, textScale: Float) {
 
     private fun pixels(dp: Float) = (dp * density).roundToInt()
 
-    fun rowTarget(width: Int) = (width / 5.6f).coerceIn(96 * density, 232 * density)
+    fun rowTarget(width: Int) =
+        (width / 5.6f * scale).coerceIn(96 * density * scale, 232 * density * scale)
 }
 
 class Anchor(val id: Long, val takenAt: Long, val hidden: Float)

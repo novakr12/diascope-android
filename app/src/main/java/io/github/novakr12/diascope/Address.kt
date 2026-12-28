@@ -2,11 +2,14 @@ package io.github.novakr12.diascope
 
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.URLDecoder
 import java.net.UnknownHostException
 
 const val DEFAULT_PORT = 8420
 
 private const val LONGEST_NAME = 253
+private const val HTTP_SCHEME = "http://"
+private const val SCAN_SCHEME = "diascope://"
 private val PRIVATE_SUFFIXES =
     arrayOf(".ts.net", ".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
 private val NAME = Regex("[a-z0-9_-]+(\\.[a-z0-9_-]+)*")
@@ -56,6 +59,33 @@ fun parseAddress(text: String): Address? {
     val number = if (port.isEmpty()) DEFAULT_PORT else port.drop(1).toIntOrNull() ?: return null
     if (number !in 1..65_535 || '+' in port || !isPrivateHost(host)) return null
     return Address(host, number).withKey(valueOf(trimmed, "token"), valueOf(trimmed, "cert"))
+}
+
+fun parseScannedAddress(text: String): Address? {
+    val trimmed = text.trim()
+    return when {
+        trimmed.startsWith(SCAN_SCHEME, ignoreCase = true) -> scannedLink(trimmed.drop(SCAN_SCHEME.length))
+        trimmed.startsWith(HTTP_SCHEME, ignoreCase = true) -> parseAddress(trimmed)
+        else -> null
+    }
+}
+
+private fun scannedLink(parameters: String): Address? {
+    val address = scannedValue(parameters, "address")
+    if (address.isEmpty()) return null
+    return parseAddress(address)?.withKey(scannedValue(parameters, "token"), scannedValue(parameters, "cert"))
+}
+
+private fun scannedValue(parameters: String, name: String): String {
+    val value = parameters.split('?', '#', '&').drop(1)
+        .firstOrNull { it.substringBefore('=').lowercase() == name }
+        ?.substringAfter('=', "")
+        ?: return ""
+    return try {
+        URLDecoder.decode(value, "UTF-8").trim()
+    } catch (_: IllegalArgumentException) {
+        ""
+    }
 }
 
 private fun valueOf(link: String, name: String): String =

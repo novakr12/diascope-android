@@ -67,7 +67,8 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
 
     private val density = resources.displayMetrics.density
     private val textScale = (sp(16f) / (16 * density)).coerceAtLeast(1f)
-    private val spacing = Spacing(density, textScale)
+    private var spacing = Spacing(density, textScale)
+    private var builtWith: Spacing? = null
 
     private val surface = color(R.color.surface)
     private val scroller = OverScroller(context)
@@ -144,6 +145,15 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         layOut()
     }
 
+    fun setScale(scale: Float) {
+        spacing = Spacing(density, textScale, scale)
+        if (wanted != null && width > 0) {
+            keepsPlace = true
+            wantedAnchor = anchor
+            layOut()
+        }
+    }
+
     fun clear() {
         layoutJob?.cancel()
         wanted = null
@@ -163,7 +173,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         val old = timeline
         if (width <= 0) return
         layoutJob?.cancel()
-        if (old != null && old.photos === photos && old.width == width) {
+        if (old != null && old.photos === photos && old.width == width && builtWith === spacing) {
             this.gallery = gallery
             invalidate()
             wantedAnchor = null
@@ -172,9 +182,11 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         }
         layoutJob = scope.launch {
             val place = wantedAnchor ?: if (keepsPlace) anchor else null
+            val usedSpacing = spacing
             val rowStart =
                 if (place != null && width == old?.width) photos.positionOrOlder(place.id, place.takenAt) else -1
-            val timeline = withContext(Dispatchers.Default) { Timeline(photos, width, spacing, rowStart) }
+            val timeline = withContext(Dispatchers.Default) { Timeline(photos, width, usedSpacing, rowStart) }
+            builtWith = usedSpacing
             replace(gallery, timeline, wantedAnchor ?: if (keepsPlace) anchor else null)
         }
     }

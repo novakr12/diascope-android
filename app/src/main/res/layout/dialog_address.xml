@@ -31,4 +31,11 @@
         android:textColor="@color/danger"
         android:textSize="13sp"
         android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/scanQrButton"
+        style="@style/QuietButton"
+        android:layout_width="match_parent"
+        android:layout_marginTop="12dp"
+        android:text="@string/scan_qr" />
 </LinearLayout>

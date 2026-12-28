@@ -286,7 +286,7 @@ class ScreenTest {
         activity.model.load(Place.COMPUTER)
         val ended = "The link to localhost is no longer valid. Press Share there and scan the code again. You see the last list."
         waitFor("notice") { activity.text(R.id.noticeText) == ended }
-        assertNull(activity.text(R.id.noticeButton))
+        assertEquals("Scan QR code", activity.text(R.id.noticeButton))
 
         activity.model.connect(address.copy(token = key))
         assertEquals(1, activity.grid.photos?.size)
@@ -669,7 +669,7 @@ class ScreenTest {
         cutTexts(photos.window.decorView).mapTo(cut) { "photos: $it" }
         photos.keep("large-photos")
         val area = Rect()
-        for (id in listOf(R.id.phone, R.id.computer, R.id.search, R.id.filter, R.id.folders)) {
+        for (id in listOf(R.id.phone, R.id.computer, R.id.search, R.id.filter, R.id.folders, R.id.settings)) {
             val button = photos.findViewById<View>(id)
             val isWhole = button.getGlobalVisibleRect(area) && area.width() == button.width
             if (!isWhole) cut += "button ${button.contentDescription}"

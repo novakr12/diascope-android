@@ -222,4 +222,57 @@ class AddressTest {
         assertEquals("", address.token)
         assertEquals("192.168.1.20:8420", address.saved)
     }
+
+    @Test
+    fun scannedLinksAreAccepted() {
+        val direct = "http://192.168.1.20:8420/open#token=$TOKEN&cert=$CERT"
+        assertEquals(Address("192.168.1.20", 8420, TOKEN, CERT), parseScannedAddress(direct))
+        assertEquals(Address("192.168.1.20", 8420, TOKEN, CERT), parseScannedAddress("  $direct\n"))
+        assertEquals(Address("192.168.1.20", 8420), parseScannedAddress("HTTP://192.168.1.20:8420"))
+        val link = "diascope://open?address=http%3A%2F%2F192.168.1.20%3A8420&token=$TOKEN&cert=$CERT"
+        assertEquals(Address("192.168.1.20", 8420, TOKEN, CERT), parseScannedAddress(link))
+        assertEquals(Address("192.168.1.20", 8420, TOKEN, CERT), parseScannedAddress(link.replace("diascope://", "DIASCOPE://")))
+        assertEquals(Address("192.168.1.20", 8420), parseScannedAddress("diascope://open?address=192.168.1.20"))
+        assertEquals(Address("photo-pc.tail1234.ts.net", 9000, TOKEN, CERT), parseScannedAddress(
+            "diascope://open?address=http%3A%2F%2Fphoto-pc.tail1234.ts.net%3A9000&token=$TOKEN&cert=$CERT"
+        ))
+    }
+
+    @Test
+    fun plainWordsAndForeignLinksAreNotScannedAsAddresses() {
+        val refused = listOf(
+            "",
+            " ",
+            "coffee",
+            "photo-pc",
+            "192.168.1.20",
+            "diascope://open",
+            "diascope://open?address=",
+            "diascope://open?address=evil.example",
+            "diascope://open?address=https%3A%2F%2Fexample.com",
+            "diascope://open?address=http%3A%2F%2F192.168.1.20%3A8420%zz",
+            "https://example.com",
+            "https://192.168.1.20:8420/open#token=$TOKEN&cert=$CERT",
+            "ftp://192.168.1.20",
+        )
+        refused.forEach { text -> assertNull(text, parseScannedAddress(text)) }
+    }
+
+    @Test
+    fun aScannedLinkWithBrokenKeysIsRefused() {
+        val link = "http://192.168.1.20:8420/open#token=$TOKEN&cert=$CERT"
+        for (broken in listOf(
+            "http://192.168.1.20:8420/open#token=short&cert=$CERT",
+            "http://192.168.1.20:8420/open#token=$TOKEN&cert=short",
+            "http://192.168.1.20:8420/open#token=$TOKEN",
+            "http://192.168.1.20:8420/open#cert=$CERT",
+            "http://192.168.1.20:8420/open#token=abc%2Fdefghij&cert=$CERT",
+        )) {
+            assertNull(broken, parseScannedAddress(broken))
+        }
+        assertEquals(TOKEN, parseScannedAddress(link)?.token)
+        assertNull(parseScannedAddress("diascope://open?address=http%3A%2F%2F192.168.1.20%3A8420&token=short&cert=$CERT"))
+        assertNull(parseScannedAddress("diascope://open?address=http%3A%2F%2F192.168.1.20&token=$TOKEN"))
+        assertNull(parseScannedAddress("diascope://open?address=http%3A%2F%2F192.168.1.20&cert=$CERT"))
+    }
 }
