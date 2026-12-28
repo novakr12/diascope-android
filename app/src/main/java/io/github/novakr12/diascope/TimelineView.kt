@@ -49,6 +49,24 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     lateinit var thumbnails: Thumbnails
     var onOpen: (index: Int) -> Unit = {}
     var onShown: (Photos) -> Unit = {}
+    var onSelectionChanged: (count: Int) -> Unit = {}
+
+    private val selectedIndices = linkedSetOf<Int>()
+    val selectionCount get() = selectedIndices.size
+    fun selectedSnapshot(): List<Int> = selectedIndices.toList()
+
+    fun toggleSelection(index: Int) {
+        if (!selectedIndices.remove(index)) selectedIndices.add(index)
+        invalidate()
+        onSelectionChanged(selectedIndices.size)
+    }
+
+    fun clearSelection() {
+        if (selectedIndices.isEmpty()) return
+        selectedIndices.clear()
+        invalidate()
+        onSelectionChanged(0)
+    }
 
     var gallery: Gallery? = null
         private set
@@ -155,6 +173,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     }
 
     fun clear() {
+        clearSelection()
         layoutJob?.cancel()
         wanted = null
         timeline = null
@@ -326,10 +345,17 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
                 fill.color = pressedColor
                 canvas.drawRect(target, fill)
             }
-            if (index == selected && isFocused) {
+            if ((index == selected && isFocused) || index in selectedIndices) {
                 shape.set(target)
                 shape.inset(ring.strokeWidth / 2, ring.strokeWidth / 2)
                 canvas.drawRect(shape, ring)
+            }
+            if (index in selectedIndices) {
+                val radius = 7 * density
+                val cx = target.right - 12 * density
+                val cy = target.top + 12 * density
+                fill.color = ring.color
+                canvas.drawCircle(cx, cy, radius, fill)
             }
         }
     }
@@ -557,8 +583,23 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             val index = indexAt(event.x, event.y)
-            if (!wasFlinging && index >= 0) open(index)
+            if (!wasFlinging && index >= 0) {
+                if (selectedIndices.isNotEmpty()) {
+                    playSoundEffect(SoundEffectConstants.CLICK)
+                    toggleSelection(index)
+                } else {
+                    open(index)
+                }
+            }
             return true
+        }
+
+        override fun onLongPress(event: MotionEvent) {
+            val index = indexAt(event.x, event.y)
+            if (!wasFlinging && index >= 0) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                toggleSelection(index)
+            }
         }
 
         override fun onScroll(start: MotionEvent?, event: MotionEvent, x: Float, y: Float): Boolean {

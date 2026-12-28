@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var places: RadioGroup
     private lateinit var normalBar: View
     private lateinit var searchBar: View
+    private lateinit var selectionBar: View
+    private lateinit var selectionCount: TextView
     private lateinit var searchInput: EditText
     private lateinit var filterButton: ImageButton
     private lateinit var foldersButton: ImageButton
@@ -115,6 +117,7 @@ class MainActivity : ComponentActivity() {
         override fun handleOnBackPressed() {
             when {
                 viewer?.isOpen == true -> viewer?.close()
+                grid.selectionCount > 0 -> grid.clearSelection()
                 searchBar.isVisible -> closeSearch()
                 else -> showEverything()
             }
@@ -143,6 +146,8 @@ class MainActivity : ComponentActivity() {
         places = findViewById(R.id.places)
         normalBar = findViewById(R.id.normalBar)
         searchBar = findViewById(R.id.searchBar)
+        selectionBar = findViewById(R.id.selectionBar)
+        selectionCount = findViewById(R.id.selectionCount)
         searchInput = findViewById(R.id.searchInput)
         filterButton = findViewById(R.id.filter)
         foldersButton = findViewById(R.id.folders)
@@ -161,6 +166,9 @@ class MainActivity : ComponentActivity() {
         grid.thumbnails = app.thumbnails
         grid.onOpen = { openViewer(it, isAnimated = true) }
         grid.onShown = ::photosShown
+        grid.onSelectionChanged = ::renderSelection
+        findViewById<View>(R.id.selectionClose).setOnClickListener { grid.clearSelection() }
+        findViewById<View>(R.id.selectionShare).setOnClickListener { shareSelected() }
         app.thumbnails.onFinished = thumbnailFinished
         restore(savedInstanceState)
         listen()
@@ -459,7 +467,49 @@ class MainActivity : ComponentActivity() {
 
     private fun updateBack() {
         val query = model.place.value?.let { model.shelf(it).state.value.query }
-        back.isEnabled = viewer?.isOpen == true || searchBar.isVisible || query != null && query != Query()
+        back.isEnabled = viewer?.isOpen == true || grid.selectionCount > 0 || searchBar.isVisible || query != null && query != Query()
+    }
+
+    private fun renderSelection(count: Int) {
+        val active = count > 0
+        selectionBar.isVisible = active
+        if (active) {
+            selectionCount.text = getString(R.string.selected_count, count)
+            normalBar.isVisible = false
+            searchBar.isVisible = false
+        } else {
+            normalBar.isVisible = true
+        }
+        updateBack()
+    }
+
+    private fun shareSelected() {
+        val gallery = grid.gallery ?: return
+        val photos = grid.photos ?: return
+        val indices = grid.selectedSnapshot().filter { it in 0 until photos.size }
+        if (indices.isEmpty()) return
+        grid.clearSelection()
+        lifecycleScope.launch {
+            val signal = android.os.CancellationSignal()
+            val shared = withContext(Dispatchers.IO) {
+                indices.mapNotNull { idx ->
+                    runCatching { gallery.share(photos[idx], signal) }.getOrNull()
+                }
+            }
+            if (shared.isEmpty()) return@launch
+            val intent = if (shared.size == 1) {
+                Intent(Intent.ACTION_SEND)
+                    .setType(shared[0].type)
+                    .putExtra(Intent.EXTRA_STREAM, shared[0].uri)
+            } else {
+                val uris = ArrayList<Uri>(shared.map { it.uri })
+                Intent(Intent.ACTION_SEND_MULTIPLE)
+                    .setType("*/*")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { startActivity(Intent.createChooser(intent, getString(R.string.share))) }
+        }
     }
 
     private fun askPermission() = permissions.launch(photoPermissions)
