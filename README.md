@@ -14,7 +14,8 @@ A calm, fast viewer for the photos and videos on your phone and on your computer
 
 - All photos and videos by day, newest first, with a handle at the edge that jumps through years
 - Phone and Computer side by side: switch at the top
-- Search by file name, show only photos or videos, or pick one album or folder
+- Search by file name, show only photos or videos, filter by private on-device **Favorites**, or pick one album or folder
+- Built-in **Scan QR code** button to connect to your computer directly from the app
 - Swipe, pinch or double-tap to zoom, swipe down to close. Large photos stay sharp when you zoom in
 - Videos play in the app, also from the computer
 - Share a photo or open it in another app
@@ -38,6 +39,7 @@ If the computer is off, you still see the last list.
 ## Permissions
 
 - **Photos and videos**: to show the ones on this phone. You can allow all of them, only some, or none. The computer side works without it.
+- **Camera** (optional): only used when you tap **Scan QR code** to connect to your computer.
 - **Network**: to show the photos on your computer. Photos from the phone are never sent anywhere, except when you share one.
 
 Needs Android 8 or newer.
@@ -45,7 +47,8 @@ Needs Android 8 or newer.
 ## Build
 
 ```bash
-./gradlew testDebugUnitTest
+make check          # unit tests + lintDebug
+make android-test   # Espresso instrumented tests on a connected device
 ./gradlew assembleDebug
 ```
 
