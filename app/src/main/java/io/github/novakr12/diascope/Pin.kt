@@ -12,6 +12,7 @@ import javax.net.ssl.X509TrustManager
 
 private const val HASH_BYTES = 16
 
+// Pins HTTPS connections to the 16-byte (32-hex) SHA-256 cert prefix from the scanned QR code.
 class Pin(private val cert: String) {
     private val sockets = SSLContext.getInstance("TLS").apply { init(null, arrayOf(Trust()), null) }.socketFactory
     private val names = HostnameVerifier { _, session -> isRight(session.peerCertificates.first()) }
@@ -21,6 +22,7 @@ class Pin(private val cert: String) {
         connection.hostnameVerifier = names
     }
 
+    // Set process-wide defaults so Android's MediaPlayer also trusts the pinned self-signed cert.
     fun checkVideos() {
         HttpsURLConnection.setDefaultSSLSocketFactory(sockets)
         HttpsURLConnection.setDefaultHostnameVerifier(names)

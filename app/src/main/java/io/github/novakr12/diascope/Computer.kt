@@ -54,6 +54,7 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
             Kind.VIDEOS -> "&kind=video"
         }
         val path = "/api/timeline?folder=${Uri.encode(query.folder)}&q=${Uri.encode(query.search)}$kind"
+        // Reuse the cached timeline on 304 Not Modified so refreshes skip re-parsing the full list.
         return request(path, tag = known?.tag.orEmpty()) { connection ->
             if (connection.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && known != null) known
             else readTimeline(connection.body(LARGEST_LIST), connection.getHeaderField("ETag").orEmpty().take(LONGEST_TEXT))

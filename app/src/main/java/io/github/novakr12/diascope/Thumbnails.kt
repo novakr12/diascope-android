@@ -48,6 +48,8 @@ class Thumbnails(
         this.first = first
         this.last = last
         isFull = false
+        // Bump by 2 so visible tiles get window + 1 and prefetched neighbors get window,
+        // ensuring LRU trimming evicts off-screen thumbnails before visible ones.
         window += 2
         val ahead = last - first
         val from = maxOf(first - ahead, 0)
@@ -89,6 +91,7 @@ class Thumbnails(
         }
     }
 
+    // Prioritize visible tiles first, then alternate outward below and above the viewport.
     private fun nextMissing(): Int {
         for (index in first until last) if (isMissing(index)) return index
         for (step in 0 until last - first) {

@@ -31,6 +31,7 @@ fun covering(width: Int, height: Int): (Int, Int) -> Float =
 fun fitting(width: Int, height: Int): (Int, Int) -> Float =
     { fullWidth, fullHeight -> min(width.toFloat() / fullWidth, height.toFloat() / fullHeight) }
 
+// Cap dimensions before decoding; use ImageDecoder + hardware bitmaps on API 28+ and sampled BitmapFactory below.
 fun decodeBytes(content: ByteArray, scaleOf: (Int, Int) -> Float): Bitmap {
     val checkedScale = { width: Int, height: Int ->
         if (max(width, height) > LARGEST_THUMBNAIL_SIDE) throw IOException("The picture is too large")
@@ -53,6 +54,7 @@ fun decode(source: ImageDecoder.Source, scaleOf: (Int, Int) -> Float): Bitmap =
         decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
     }
 
+// Rewind the descriptor after reading EXIF and after the bounds pass since both advance the OS offset.
 fun decodeUpright(file: FileDescriptor, scaleOf: (Int, Int) -> Float): Bitmap {
     val orientation = orientationOf(file)
     rewind(file)

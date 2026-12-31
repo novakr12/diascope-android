@@ -95,6 +95,7 @@ private fun valueOf(link: String, name: String): String =
         ?.trim()
         .orEmpty()
 
+// Only allow private LAN, link-local, and Tailscale hosts so a scanned link can't leak the token to a public server.
 private fun isPrivateHost(host: String): Boolean = when {
     ':' in host -> IPV6.matches(host) && isPrivateIpv6(host)
     IPV4.matches(host) -> isPrivateIpv4(host.split('.').map(String::toInt))
