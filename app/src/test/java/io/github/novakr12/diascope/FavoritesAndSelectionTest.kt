@@ -69,7 +69,7 @@ class FavoritesAndSelectionTest {
     @Test
     fun filteringWithoutAMatchGivesAnEmptyList() {
         val photos = samplePhotos()
-        for (chosen in listOf(emptySet<String>(), setOf("nope"), setOf("-10"))) {
+        for (chosen in listOf(emptySet<String>(), setOf("nope"), setOf("-10"), setOf("0010"))) {
 
             val kept = photos.filterByIds(chosen)
             assertEquals("chosen=$chosen", 0, kept.size)

@@ -48,14 +48,19 @@ class Photos(
         durations[index],
     )
 
-    fun positionOf(id: Long, time: Long): Int {
+    fun positionAtTime(id: Long, time: Long): Int {
         val first = firstIndex(size) { takenAt[it] <= time }
         var index = first
         while (index < size && takenAt[index] == time) {
             if (ids[index] == id) return index
             index++
         }
-        return ids.indexOf(id)
+        return -1
+    }
+
+    fun positionOf(id: Long, time: Long): Int {
+        val atTime = positionAtTime(id, time)
+        return if (atTime >= 0) atTime else ids.indexOf(id)
     }
 
     fun positionOrOlder(id: Long, time: Long): Int {
@@ -72,9 +77,20 @@ class Photos(
             durations.contentEquals(other.durations)
 
     fun filterByIds(selected: Set<String>): Photos {
-        val indices = (0 until size).filter { ids[it].toString() in selected }
-        fun of(column: LongArray) = LongArray(indices.size) { column[indices[it]] }
-        fun of(column: IntArray) = IntArray(indices.size) { column[indices[it]] }
+        val wanted = parsePhotoIds(selected)
+        if (wanted.isEmpty() || size == 0) {
+            return Photos(LongArray(0), LongArray(0), LongArray(0), IntArray(0), IntArray(0), IntArray(0), tag)
+        }
+        var indices = IntArray(minOf(size, wanted.size))
+        var count = 0
+        for (i in 0 until size) {
+            if (wanted.binarySearch(ids[i]) >= 0) {
+                if (count == indices.size) indices = indices.copyOf(maxOf(indices.size * 2, 16))
+                indices[count++] = i
+            }
+        }
+        fun of(column: LongArray) = LongArray(count) { column[indices[it]] }
+        fun of(column: IntArray) = IntArray(count) { column[indices[it]] }
         return Photos(
             of(ids),
             of(takenAt),
@@ -217,4 +233,15 @@ inline fun firstIndex(size: Int, matches: (Int) -> Boolean): Int {
         if (matches(middle)) high = middle else low = middle + 1
     }
     return low
+}
+
+fun parsePhotoIds(rawIds: Set<String>): LongArray {
+    if (rawIds.isEmpty()) return LongArray(0)
+    val parsed = LongArray(rawIds.size)
+    var count = 0
+    for (text in rawIds) {
+        val value = text.toLongOrNull() ?: continue
+        if (value.toString() == text) parsed[count++] = value
+    }
+    return if (count == parsed.size) parsed.apply { sort() } else parsed.copyOf(count).apply { sort() }
 }

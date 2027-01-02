@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -20,6 +21,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import android.widget.TextView
+import androidx.core.content.IntentCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -42,16 +44,21 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.ShadowPopupMenu
+import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
-private class PaintedGallery(private val photos: Photos) : Gallery {
+private class PaintedGallery(private val photos: Photos, private val found: Photos = photosOf(emptyList())) : Gallery {
     val pictures = CopyOnWriteArrayList<Bitmap>()
+    @Volatile var isOff = false
+    @Volatile var unshareable: Set<Long>? = null
 
     override fun list(query: Query, known: Photos?) =
-        if (query.search.isEmpty()) photos else photosOf(emptyList())
+        if (query.search.isEmpty()) photos else found
 
     override fun folders() = listOf(
         Folder("", "", 1_240),
@@ -63,15 +70,20 @@ private class PaintedGallery(private val photos: Photos) : Gallery {
     override fun thumbnail(photo: Photo, width: Int, height: Int, signal: CancellationSignal) =
         picture(width, height, photo.id.toInt())
 
-    override fun picture(photo: Photo, width: Int, height: Int, signal: CancellationSignal) =
-        picture(width, width * photo.height / photo.width, photo.id.toInt()).also(pictures::add)
+    override fun picture(photo: Photo, width: Int, height: Int, signal: CancellationSignal): Bitmap {
+        if (isOff) throw IOException()
+        return picture(width, width * photo.height / photo.width, photo.id.toInt()).also(pictures::add)
+    }
 
     override fun original(photo: Photo, signal: CancellationSignal): ParcelFileDescriptor = throw IOException()
     override fun details(photo: Photo) =
         Details("IMG_0012.jpg", "DCIM/Camera/IMG_0012.jpg", 3_400_000, photo.width, photo.height, "Fuji X-T5", iso = 200)
 
     override fun video(photo: Photo): Pair<Uri, Map<String, String>> = Uri.EMPTY to emptyMap()
-    override fun share(photo: Photo, signal: CancellationSignal): SharedFile = throw IOException()
+    override fun share(photo: Photo, signal: CancellationSignal, together: List<Photo>): SharedFile {
+        if (photo.id in (unshareable ?: throw IOException())) throw IOException()
+        return SharedFile(Uri.parse("content://shared/${photo.id}"), "image/jpeg")
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -121,15 +133,33 @@ class ScreenTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun openWith(photos: Photos = holiday): MainActivity {
+    private fun openWith(photos: Photos = holiday, gallery: Gallery = PaintedGallery(photos)): MainActivity {
         allowAll()
         val activity = open()
         activity.model.choose(Place.PHONE)
-        activity.model.shelf(Place.PHONE).state.value = ShelfState(gallery = PaintedGallery(photos))
+        activity.model.shelf(Place.PHONE).state.value = ShelfState(gallery = gallery)
         activity.model.load(Place.PHONE)
         waitFor("photos") { activity.grid.photos === photos }
         settle(activity)
         return activity
+    }
+
+    private fun MainActivity.search(text: String) {
+        press(R.id.search)
+        findViewById<EditText>(R.id.searchInput).setText(text)
+        waitFor("matches") { grid.photos === matches }
+    }
+
+    private val matches = photosOf(List(3) { 1_749_771_000L - it })
+
+    private fun openSearchable() = openWith(holiday, PaintedGallery(holiday, matches))
+
+    private fun MainActivity.sharedIds(): List<String?> {
+        val chooser = checkNotNull(shadowOf(this).nextStartedActivity)
+        val sent = checkNotNull(IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java))
+        val uris = if (sent.action == Intent.ACTION_SEND) listOf(IntentCompat.getParcelableExtra(sent, Intent.EXTRA_STREAM, Uri::class.java))
+        else IntentCompat.getParcelableArrayListExtra(sent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        return uris.map { it?.lastPathSegment }
     }
 
     private fun waitFor(what: String, done: () -> Boolean) {
@@ -410,6 +440,231 @@ class ScreenTest {
     }
 
     @Test
+    fun theSelectionFollowsItsPhotosWhenTheListChanges() {
+        val photos = photosOf(List(8) { 1_749_771_000L - it * 60 })
+        val gallery = PaintedGallery(photos).apply { unshareable = emptySet() }
+        val activity = openWith(photos, gallery)
+        activity.grid.toggleSelection(3)
+        activity.grid.toggleSelection(5)
+        val newer = PhotosBuilder().apply {
+            add(99, 1_749_771_060, 1, 4000, 3000, NOT_A_VIDEO)
+            for (index in 0 until 8) if (index != 5) add(index + 1L, photos.takenAt[index], 1, 4000, 3000, NOT_A_VIDEO)
+        }.build()
+        val state = activity.model.shelf(Place.PHONE).state
+        state.value = state.value.copy(listing = Listing(Query(), newer))
+        waitFor("new list") { activity.grid.photos === newer }
+        assertEquals("1 selected", activity.text(R.id.selectionCount))
+        activity.press(R.id.selectionShare)
+        waitFor("share") { activity.grid.selectionCount == 0 }
+        assertEquals(listOf("4"), activity.sharedIds())
+    }
+
+    @Test
+    fun aShareThatFailsSaysSoAndKeepsTheSelection() {
+        val gallery = PaintedGallery(holiday)
+        val activity = openWith(holiday, gallery)
+        activity.grid.toggleSelection(0)
+        activity.press(R.id.selectionShare)
+        waitFor("problem") { ShadowToast.getTextOfLatestToast() == "Could not get the file." }
+        assertNull(shadowOf(activity).nextStartedActivity)
+        assertEquals(1, activity.grid.selectionCount)
+
+        gallery.unshareable = setOf(2)
+        activity.grid.toggleSelection(1)
+        activity.grid.toggleSelection(2)
+        activity.press(R.id.selectionShare)
+        waitFor("partial problem") { ShadowToast.getTextOfLatestToast() == "Could not get 1 of 3 files." }
+        assertEquals(listOf("1", "3"), activity.sharedIds())
+        assertEquals(3, activity.grid.selectionCount)
+    }
+
+    @Test
+    fun changingTheComputerStopsCopyingFromTheOldOne() {
+        val next = sharingComputer()
+        for (isRemoving in listOf(false, true)) {
+            val old = computer { question ->
+                when {
+                    question.path.startsWith("/api/timeline") ->
+                        Answer("""{"items":[["00000000000000aa",1749771000,1,4000,3000,-1]]}""")
+                    question.path.startsWith("/api/original") -> Answer(ByteArray(1), delay = 30_000)
+                    question.path.startsWith("/api/thumb") -> Answer(jpeg(480, 360), "image/jpeg")
+                    else -> Answer("{}")
+                }
+            }
+            val activity = open()
+            activity.model.connect(old.address)
+            waitFor("photos") { activity.grid.photos?.size == 1 }
+            activity.grid.toggleSelection(0)
+            activity.press(R.id.selectionShare)
+            waitFor("copying") { old.questions.any { it.path.startsWith("/api/original") } }
+            if (isRemoving) {
+                activity.press(R.id.folders)
+                ShadowDialog.getLatestDialog().findViewById<View>(R.id.changeComputer).performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                shownDialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+                waitFor("removal") { activity.model.address == null }
+                activity.model.connect(next.address)
+            } else {
+                screens.last().newIntent(linkTo(next.address.url))
+                shownDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+            waitFor("new photos") { activity.grid.photos?.size == 2 }
+            waitFor("saved") {
+                app.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("computer", "") == next.address.saved
+            }
+            assertNull(shadowOf(activity).nextStartedActivity)
+        }
+    }
+
+    @Test
+    fun aSearchIsStillShownAfterASelection() {
+        val activity = openSearchable()
+        activity.search("beach")
+        activity.grid.toggleSelection(1)
+        assertFalse(activity.findViewById<View>(R.id.searchBar).isVisible)
+        activity.press(R.id.selectionClose)
+        assertTrue(activity.findViewById<View>(R.id.searchBar).isVisible)
+        assertFalse(activity.findViewById<View>(R.id.normalBar).isVisible)
+        activity.press(R.id.searchBack)
+        waitFor("photos") { activity.grid.photos === holiday }
+        assertTrue(activity.findViewById<View>(R.id.normalBar).isVisible)
+    }
+
+    @Test
+    fun connectingEndsTheSearchOnThePhone() {
+        val computer = sharingComputer()
+        for (isSelecting in listOf(false, true)) {
+            val activity = openSearchable()
+            activity.search("beach")
+            if (isSelecting) activity.grid.toggleSelection(1)
+            screens.last().newIntent(linkTo(computer.address.url))
+            shownDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            waitFor("computer") { activity.grid.photos?.size == 2 }
+            assertEquals(Query(), activity.model.shelf(Place.PHONE).state.value.query)
+            assertFalse(activity.findViewById<View>(R.id.searchBar).isVisible)
+            assertEquals(0, activity.grid.selectionCount)
+        }
+    }
+
+    @Test
+    fun theAlbumNameStaysWithThePhone() {
+        val activity = openWith()
+        fun choose(position: Int) {
+            activity.press(R.id.folders)
+            val list = { ShadowDialog.getLatestDialog()?.findViewById<ViewGroup>(R.id.folderList) }
+            waitFor("folders") { list()?.childCount == 4 }
+            checkNotNull(list()).getChildAt(position).performClick()
+            settle(activity)
+        }
+        choose(3)
+        assertEquals("2025", activity.text(R.id.filtersText))
+        activity.model.shelf(Place.COMPUTER).state.value = ShelfState(gallery = PaintedGallery(holiday))
+        activity.press(R.id.computer)
+        settle(activity)
+        choose(2)
+        assertEquals("Summer at the lake", activity.text(R.id.filtersText))
+        activity.press(R.id.phone)
+        assertEquals("2025", activity.text(R.id.filtersText))
+    }
+
+    @Test
+    fun favoritesCanBeListedAndStayWhileTheyAreOpen() {
+        val activity = openWith()
+        fun toggleFavorites() {
+            activity.press(R.id.filter)
+            shadowOf(ShadowPopupMenu.getLatestPopupMenu()).onMenuItemClickListener
+                .onMenuItemClick(ShadowPopupMenu.getLatestPopupMenu().menu.findItem(100))
+            settle(activity)
+        }
+        toggleFavorites()
+        assertEquals("Nothing found", activity.text(R.id.messageTitle))
+        activity.press(R.id.messageButton)
+        settle(activity)
+        assertSame(holiday, activity.grid.photos)
+
+        activity.grid.onOpen(5)
+        settle(activity)
+        activity.press(R.id.favorite)
+        assertEquals(setOf("6"), activity.grid.starredIds)
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        toggleFavorites()
+        assertEquals(listOf(6L), activity.grid.photos?.ids?.toList())
+        assertEquals("Favorites only", activity.text(R.id.filtersText))
+
+        activity.grid.onOpen(0)
+        settle(activity)
+        activity.press(R.id.favorite)
+        activity.model.load(Place.PHONE)
+        settle(activity)
+        assertTrue(activity.findViewById<View>(R.id.stage).isShown)
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        assertEquals("Nothing found", activity.text(R.id.messageTitle))
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        assertSame(holiday, activity.grid.photos)
+    }
+
+    @Test
+    fun aPictureThatFailedLoadsWhenTheComputerAnswersAgain() {
+        val gallery = PaintedGallery(holiday).apply { isOff = true }
+        val activity = openWith(holiday, gallery)
+        activity.grid.onOpen(5)
+        settle(activity)
+        assertEquals(0, gallery.pictures.size)
+        val state = activity.model.shelf(Place.PHONE).state
+        state.value = state.value.copy(problem = Problem.NO_ANSWER)
+        settle(activity)
+        gallery.isOff = false
+        state.value = state.value.copy(problem = null)
+        settle(activity)
+        assertEquals(3, gallery.pictures.size)
+    }
+
+    private fun openVideo(): Pair<MainActivity, ViewGroup> {
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(60_000, 0) }
+        val videos = PhotosBuilder().apply {
+            for (id in 1L..3) add(id, 1_749_771_000 - id, 1, 1920, 1080, 60_000)
+        }.build()
+        val activity = openWith(videos)
+        activity.grid.onOpen(1)
+        return activity to activity.findViewById(R.id.videoHolder)
+    }
+
+    @Test
+    fun playingAtOnceStartsOnlyOneVideo() {
+        val (activity, holder) = openVideo()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+        assertEquals(0, holder.childCount)
+        activity.press(R.id.play)
+        settle(activity)
+        assertEquals(1, holder.childCount)
+    }
+
+    @Test
+    fun aVideoTakesTheAudioOnlyWhenItPlays() {
+        val (activity, holder) = openVideo()
+        waitFor("video") { holder.childCount == 1 }
+        fun focusType() = ReflectionHelpers.getField<Int>(holder.getChildAt(holder.childCount - 1), "mAudioFocusType")
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN, focusType())
+        screens.last().pause().stop()
+        settle(activity)
+        screens.last().restart().start().resume()
+        settle(activity)
+        assertEquals(1, holder.childCount)
+        assertEquals(AudioManager.AUDIOFOCUS_NONE, focusType())
+        val audio = shadowOf(activity.getSystemService(AudioManager::class.java))
+        assertNull(audio.lastAudioFocusRequest)
+        activity.press(R.id.play)
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN, focusType())
+        assertEquals(AudioManager.AUDIOFOCUS_GAIN, audio.lastAudioFocusRequest.durationHint)
+        screens.last().pause().stop()
+        settle(activity)
+        assertEquals(audio.lastAudioFocusRequest.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+    }
+
+    @Test
     fun aVideoThatIsNotReadyYetKeepsItsPosition() {
         allowAll()
         phone.rows = listOf(phoneRow(1, 1_749_771_000_000, type = 3))
@@ -614,6 +869,38 @@ class ScreenTest {
             val label = "Photo, ${dateLabel(1_749_771_000L - index * 40_000)}"
             assertTrue(label, label in heard)
         }
+    }
+
+    @Test
+    fun screenReadersAddToASelection() {
+        val activity = openWith()
+        val nodes = checkNotNull(activity.grid.accessibilityNodeProvider)
+        val firstNode = checkNotNull(nodes.createAccessibilityNodeInfo(0))
+        assertTrue(firstNode.isLongClickable)
+        assertTrue(nodes.performAction(0, AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+        assertEquals(listOf(0), activity.grid.selectedSnapshot())
+        assertTrue(nodes.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(listOf(0, 1), activity.grid.selectedSnapshot())
+        assertTrue(checkNotNull(nodes.createAccessibilityNodeInfo(1)).isSelected)
+        assertNull(activity.findViewById<View>(R.id.stage))
+    }
+
+    @Test
+    fun keyboardCanStartAndExtendSelection() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        val activity = openWith()
+        fun type(code: Int, meta: Int = 0) {
+            activity.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, 0, meta))
+            activity.dispatchKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, code, 0, meta))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        activity.grid.requestFocus()
+        type(KeyEvent.KEYCODE_ENTER, KeyEvent.META_SHIFT_ON)
+        assertEquals(listOf(0), activity.grid.selectedSnapshot())
+        type(KeyEvent.KEYCODE_DPAD_RIGHT)
+        type(KeyEvent.KEYCODE_ENTER)
+        assertEquals(listOf(0, 1), activity.grid.selectedSnapshot())
+        assertNull(activity.findViewById<View>(R.id.stage))
     }
 
     @Test

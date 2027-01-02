@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.Settings
 import android.view.View
 import android.view.ViewStub
@@ -18,6 +19,7 @@ import android.widget.ImageButton
 import android.widget.PopupMenu
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -32,9 +34,11 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,16 +85,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var secondButton: TextView
     private lateinit var spinner: View
 
-    private lateinit var favorites: FavoritesStore
+    private val favorites by lazy { FavoritesStore(this) }
     private var viewer: Viewer? = null
     private var insets = Rect()
     private var shownPlace: Place? = null
     private var shownListing: Listing? = null
     private var shownPhotos: Photos? = null
-    private var shownFavoritesOnly = false
+    private var shownFavorites: Set<String>? = null
     private var favoritesOnly = false
     private var spinnerJob: Job? = null
     private var searchJob: Job? = null
+    private var shareJob: Job? = null
+    private var shareSignal = CancellationSignal()
     private var folderName = ""
     private var restored: Bundle? = null
     private var hadProblem = false
@@ -113,9 +119,7 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode != RESULT_OK) return@registerForActivityResult
         val text = result.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RESULT).orEmpty()
         val address = parseScannedAddress(text) ?: return@registerForActivityResult
-        viewer?.finish()
-        keepAnchor()
-        model.connect(address)
+        connect(address)
     }
 
     private val back = object : OnBackPressedCallback(false) {
@@ -169,6 +173,7 @@ class MainActivity : ComponentActivity() {
 
         grid.scope = lifecycleScope
         grid.thumbnails = app.thumbnails
+        grid.starredIds = favorites.all()
         grid.onOpen = { openViewer(it, isAnimated = true) }
         grid.onShown = ::photosShown
         grid.onSelectionChanged = ::renderSelection
@@ -218,10 +223,12 @@ class MainActivity : ComponentActivity() {
         keepAnchor()
         if (app.thumbnails.onFinished === thumbnailFinished) app.thumbnails.onFinished = {}
         viewer?.finish()
+        stopSharing()
     }
 
     private fun reloadBrokenThumbnails() {
         app.thumbnails.forgetFailures()
+        viewer?.loadMissing()
         grid.invalidate()
     }
 
@@ -281,7 +288,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun keepAnchor() {
-        val photos = shownListing?.photos ?: return
+        val photos = shownPhotos ?: return
         if (grid.photos === photos) shownPlace?.let { model.shelf(it).anchor = grid.anchor }
     }
 
@@ -310,14 +317,21 @@ class MainActivity : ComponentActivity() {
             if (place != shownPlace || gallery == null) grid.clear()
             shownPlace = place
             shownListing = null
+            shownPhotos = null
             return
         }
-        if (place == shownPlace && listing == shownListing && gallery === grid.gallery) return
-        val isSameList = place == shownPlace && listing.query == shownListing?.query
+        // While the viewer is open, a photo that just lost its star stays in the list.
+        val starred = if (!favoritesOnly) null else shownFavorites.takeIf { viewer?.isOpen == true } ?: grid.starredIds
+        if (place == shownPlace && listing == shownListing && gallery === grid.gallery && starred == shownFavorites) return
+        val isSameList = place == shownPlace && listing.query == shownListing?.query &&
+            (starred == null) == (shownFavorites == null)
         val anchor = if (place != shownPlace || shownListing == null) model.shelf(place).anchor else null
-        grid.show(gallery, listing.photos, isSameList, anchor)
+        val photos = if (starred == null) listing.photos else listing.photos.filterByIds(starred)
+        grid.show(gallery, photos, isSameList, anchor)
         shownPlace = place
         shownListing = listing
+        shownPhotos = photos
+        shownFavorites = starred
     }
 
     private fun renderFilters(place: Place, state: ShelfState) {
@@ -330,10 +344,11 @@ class MainActivity : ComponentActivity() {
         val folder = query.folder.takeIf { it.isNotEmpty() }?.let {
             if (place == Place.COMPUTER) oneLine(it.substringAfterLast('/')) else folderName
         }
-        val parts = listOfNotNull(folder, kind)
+        val favorite = if (favoritesOnly && state.gallery != null) getString(R.string.favorites_only) else null
+        val parts = listOfNotNull(folder, kind, favorite)
         filters.isVisible = parts.isNotEmpty()
         findViewById<TextView>(R.id.filtersText).text = parts.joinToString(" · ")
-        filterButton.isActivated = kind != null
+        filterButton.isActivated = kind != null || favorite != null
         foldersButton.isActivated = folder != null
     }
 
@@ -350,7 +365,10 @@ class MainActivity : ComponentActivity() {
     private fun messageFor(place: Place, state: ShelfState): Message? {
         if (state.gallery == null) return if (place == Place.PHONE) accessMessage() else connectMessage()
         val photos = state.listing?.takeIf { it.query == state.query }?.photos
-        if (photos != null && photos.size > 0) return null
+        if (photos != null && photos.size > 0) {
+            if (!favoritesOnly || shownPhotos?.size != 0) return null
+            return Message(getString(R.string.no_match_title), getString(R.string.no_favorites), R.string.show_all, ::showEverything)
+        }
         if (photos != null && state.problem == null) return emptyMessage(place, state.query)
         val problem = state.problem ?: return null
         val name = model.address?.host.orEmpty()
@@ -471,8 +489,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateBack() {
-        val query = model.place.value?.let { model.shelf(it).state.value.query }
-        back.isEnabled = viewer?.isOpen == true || grid.selectionCount > 0 || searchBar.isVisible || query != null && query != Query()
+        val state = model.place.value?.let { model.shelf(it).state.value }
+        val isFiltered = state != null && (state.query != Query() || favoritesOnly && state.gallery != null)
+        back.isEnabled = viewer?.isOpen == true || grid.selectionCount > 0 || searchBar.isVisible || isFiltered
     }
 
     private fun renderSelection(count: Int) {
@@ -483,7 +502,9 @@ class MainActivity : ComponentActivity() {
             normalBar.isVisible = false
             searchBar.isVisible = false
         } else {
-            normalBar.isVisible = true
+            val isSearching = searchInput.text.isNotEmpty()
+            searchBar.isVisible = isSearching
+            normalBar.isVisible = !isSearching
         }
         updateBack()
     }
@@ -492,15 +513,32 @@ class MainActivity : ComponentActivity() {
         val gallery = grid.gallery ?: return
         val photos = grid.photos ?: return
         val indices = grid.selectedSnapshot().filter { it in 0 until photos.size }
-        if (indices.isEmpty()) return
-        grid.clearSelection()
-        lifecycleScope.launch {
-            val signal = android.os.CancellationSignal()
-            val shared = withContext(Dispatchers.IO) {
-                indices.mapNotNull { idx ->
-                    runCatching { gallery.share(photos[idx], signal) }.getOrNull()
+        if (indices.isEmpty() || shareJob?.isActive == true) return
+        val chosen = indices.map { photos[it] }
+        val signal = CancellationSignal()
+        shareSignal = signal
+        shareJob = lifecycleScope.launch {
+            val waiting = showWaiting(this@MainActivity, ::stopSharing)
+            val results = try {
+                withContext(Dispatchers.IO) {
+                    chosen.map {
+                        ensureActive()
+                        try {
+                            Result.success(gallery.share(it, signal, together = chosen))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (problem: Throwable) {
+                            Result.failure(problem)
+                        }
+                    }
                 }
+            } finally {
+                waiting.cancel()
             }
+            val problems = results.mapNotNull { it.exceptionOrNull() }
+            if (problems.isEmpty()) grid.clearSelection()
+            else Toast.makeText(this@MainActivity, shareProblem(problems, chosen.size), Toast.LENGTH_LONG).show()
+            val shared = results.mapNotNull { it.getOrNull() }
             if (shared.isEmpty()) return@launch
             val intent = if (shared.size == 1) {
                 Intent(Intent.ACTION_SEND)
@@ -517,6 +555,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun stopSharing() {
+        shareJob?.cancel()
+        shareSignal.cancel()
+    }
+
+    private fun shareProblem(problems: List<Throwable>, count: Int): String {
+        val isTooLarge = problems.any { it is TooLarge }
+        return when {
+            count == 1 -> getString(if (isTooLarge) R.string.too_large else R.string.cannot_copy)
+            isTooLarge -> getString(R.string.too_large_together)
+            else -> getString(R.string.cannot_copy_some, problems.size, count)
+        }
+    }
+
     private fun askPermission() = permissions.launch(photoPermissions)
 
     private fun openSettings() =
@@ -526,10 +578,12 @@ class MainActivity : ComponentActivity() {
         val place = model.place.value ?: return
         searchJob?.cancel()
         searchBar.isVisible = false
-        normalBar.fade(true)
+        if (grid.selectionCount == 0) normalBar.fade(true)
         searchInput.text = null
         searchJob?.cancel()
+        favoritesOnly = false
         model.search(place, Query())
+        render()
     }
 
     private fun openSearch() {
@@ -542,12 +596,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeSearch() {
-        if (!searchBar.isVisible) return
+        if (!searchBar.isVisible && searchInput.text.isEmpty()) return
         hideKeyboard()
         searchInput.text = null
         searchJob?.cancel()
         searchBar.isVisible = false
-        normalBar.fade(true)
+        if (grid.selectionCount == 0) normalBar.fade(true)
         val place = model.place.value ?: return
         model.search(place, model.shelf(place).state.value.query.copy(search = ""))
         updateBack()
@@ -572,8 +626,14 @@ class MainActivity : ComponentActivity() {
             menu.menu.add(1, kind.ordinal, kind.ordinal, name).isChecked = kind == query.kind
         }
         menu.menu.setGroupCheckable(1, true, true)
+        menu.menu.add(2, FAVORITES_ONLY_ID, names.size, R.string.favorites_only).setCheckable(true).isChecked = favoritesOnly
         menu.setOnMenuItemClickListener {
-            model.search(place, query.copy(kind = Kind.entries[it.itemId]))
+            if (it.itemId == FAVORITES_ONLY_ID) {
+                favoritesOnly = !favoritesOnly
+                render()
+            } else {
+                model.search(place, query.copy(kind = Kind.entries[it.itemId]))
+            }
             true
         }
         menu.show()
@@ -590,7 +650,7 @@ class MainActivity : ComponentActivity() {
             gallery,
             state.query.folder,
             onChosen = { folder ->
-                folderName = folder.name
+                if (place == Place.PHONE) folderName = folder.name
                 model.search(place, shelf.state.value.query.copy(folder = folder.path))
             },
             onChange = ::changeComputer,
@@ -605,6 +665,14 @@ class MainActivity : ComponentActivity() {
         }
         hideKeyboard()
         addressInput.text = null
+        connect(address)
+    }
+
+    private fun connect(address: Address) {
+        viewer?.finish()
+        stopSharing()
+        closeSearch()
+        keepAnchor()
         model.connect(address)
     }
 
@@ -619,7 +687,11 @@ class MainActivity : ComponentActivity() {
             .setView(view)
             .setPositiveButton(R.string.connect, null)
             .setNegativeButton(R.string.cancel, null)
-            .setNeutralButton(R.string.remove) { _, _ -> model.forgetComputer() }
+            .setNeutralButton(R.string.remove) { _, _ ->
+                stopSharing()
+                closeSearch()
+                model.forgetComputer()
+            }
             .show()
         view.findViewById<View>(R.id.scanQrButton).setOnClickListener { dialog.dismiss(); openScanner() }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -627,7 +699,7 @@ class MainActivity : ComponentActivity() {
             if (address == null) {
                 problem.isVisible = true
             } else {
-                model.connect(address)
+                connect(address)
                 dialog.dismiss()
             }
         }
@@ -654,9 +726,7 @@ class MainActivity : ComponentActivity() {
             .setMessage(R.string.connect_question_text)
             .setPositiveButton(R.string.connect) { _, _ ->
                 model.askedAddress = null
-                viewer?.finish()
-                keepAnchor()
-                model.connect(address)
+                connect(address)
             }
             .setNegativeButton(R.string.cancel) { _, _ -> model.askedAddress = null }
             .setOnCancelListener { model.askedAddress = null }
@@ -678,10 +748,11 @@ class MainActivity : ComponentActivity() {
             },
             onTurned = ::loadAround,
             onClosed = {
-                updateBack()
+                render()
                 grid.requestFocus()
             },
         ).also { viewer = it }
+        viewer.onFavoriteChanged = { grid.starredIds = favorites.all() }
         viewer.applyInsets(insets.left, insets.top, insets.right, insets.bottom)
         viewer.open(gallery, photos, index, if (isAnimated) placeInWindow(index) else null, videoPosition)
         updateBack()
@@ -711,6 +782,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("folderName", folderName)
         outState.putString("search", query.search)
         outState.putString("kind", query.kind.name)
+        outState.putBoolean("favoritesOnly", favoritesOnly)
         keepAnchor()
         model.shelf(place).anchor?.let {
             outState.putLong("anchorId", it.id)
@@ -727,6 +799,7 @@ class MainActivity : ComponentActivity() {
     private fun restore(saved: Bundle?) {
         if (saved == null) return
         folderName = saved.getString("folderName").orEmpty()
+        favoritesOnly = saved.getBoolean("favoritesOnly")
         restored = saved.takeIf { it.containsKey("photoId") }
         val search = saved.getString("search").orEmpty()
         if (search.isNotEmpty()) {
@@ -809,9 +882,9 @@ class MainActivity : ComponentActivity() {
         clearCacheButton.setOnClickListener {
             clearCacheButton.isEnabled = false
             lifecycleScope.launch {
-                withContext(Dispatchers.IO) { cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+                withContext(Dispatchers.IO) { ComputerGallery.clearCache(this@MainActivity) }
                 app.thumbnails.trimTo(0)
-                grid.invalidate()
+                reloadBrokenThumbnails()
                 cacheSizeText.text = getString(R.string.cache_cleared)
             }
         }

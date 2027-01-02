@@ -50,10 +50,12 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     var onOpen: (index: Int) -> Unit = {}
     var onShown: (Photos) -> Unit = {}
     var onSelectionChanged: (count: Int) -> Unit = {}
+    private var starredKeys = LongArray(0)
     var starredIds: Set<String> = emptySet()
         set(value) {
             if (field == value) return
             field = value
+            starredKeys = parsePhotoIds(value)
             invalidate()
         }
 
@@ -63,13 +65,16 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
 
     fun toggleSelection(index: Int) {
         if (!selectedIndices.remove(index)) selectedIndices.add(index)
+        helper.invalidateVirtualView(index)
         invalidate()
         onSelectionChanged(selectedIndices.size)
     }
 
     fun clearSelection() {
         if (selectedIndices.isEmpty()) return
+        val cleared = selectedIndices.toIntArray()
         selectedIndices.clear()
+        for (index in cleared) helper.invalidateVirtualView(index)
         invalidate()
         onSelectionChanged(0)
     }
@@ -199,6 +204,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         if (width <= 0) return
         layoutJob?.cancel()
         if (old != null && old.photos === photos && old.width == width && builtWith === spacing) {
+            if (this.gallery !== gallery) clearSelection()
             this.gallery = gallery
             invalidate()
             wantedAnchor = null
@@ -219,6 +225,13 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
     private fun replace(gallery: Gallery, new: Timeline, place: Anchor?) {
         val selectedPhoto = photos?.takeIf { selected in 0 until it.size }?.get(selected)
         selected = selectedPhoto?.let { new.photos.positionOf(it.id, it.takenAt) } ?: -1
+        val oldCount = selectedIndices.size
+        val oldPhotos = photos
+        if (oldPhotos == null || this.gallery !== gallery) {
+            selectedIndices.clear()
+        } else if (selectedIndices.isNotEmpty()) {
+            remapSelection(oldPhotos, new.photos)
+        }
         val oldScroll = scroll
         if (isVisible && this.gallery != null && this.gallery !== gallery) {
             isVisible = false
@@ -236,7 +249,41 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
         lastDrawnScroll = scroll
         helper.invalidateRoot()
         invalidate()
+        if (selectedIndices.size != oldCount) onSelectionChanged(selectedIndices.size)
         onShown(new.photos)
+    }
+
+    private fun remapSelection(oldPhotos: Photos, newPhotos: Photos) {
+        val resolved = IntArray(selectedIndices.size) { -1 }
+        var unresolved: HashMap<Long, Int>? = null
+        var slot = 0
+        for (index in selectedIndices) {
+            if (index in 0 until oldPhotos.size) {
+                val id = oldPhotos.ids[index]
+                val found = newPhotos.positionAtTime(id, oldPhotos.takenAt[index])
+                if (found >= 0) {
+                    resolved[slot] = found
+                } else if (newPhotos.size > 0) {
+                    val pending = unresolved ?: HashMap<Long, Int>().also { unresolved = it }
+                    pending.putIfAbsent(id, slot)
+                }
+            }
+            slot++
+        }
+        val pending = unresolved
+        if (pending != null && pending.isNotEmpty()) {
+            for (i in 0 until newPhotos.size) {
+                val targetSlot = pending.remove(newPhotos.ids[i])
+                if (targetSlot != null) {
+                    resolved[targetSlot] = i
+                    if (pending.isEmpty()) break
+                }
+            }
+        }
+        selectedIndices.clear()
+        for (pos in resolved) {
+            if (pos >= 0) selectedIndices.add(pos)
+        }
     }
 
     private fun setScroll(value: Int) {
@@ -363,7 +410,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
                 fill.color = ring.color
                 canvas.drawCircle(cx, cy, radius, fill)
             }
-            if (photos.ids[index].toString() in starredIds) {
+            if (starredKeys.isNotEmpty() && starredKeys.binarySearch(photos.ids[index]) >= 0) {
                 fill.color = starColor
                 canvas.drawCircle(target.left + 10 * density, target.top + 10 * density, 4 * density, fill)
             }
@@ -577,7 +624,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
 
     private fun open(index: Int) {
         playSoundEffect(SoundEffectConstants.CLICK)
-        onOpen(index)
+        if (selectedIndices.isNotEmpty()) toggleSelection(index) else onOpen(index)
     }
 
     private inner class Gestures : GestureDetector.SimpleOnGestureListener() {
@@ -594,14 +641,7 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
             val index = indexAt(event.x, event.y)
-            if (!wasFlinging && index >= 0) {
-                if (selectedIndices.isNotEmpty()) {
-                    playSoundEffect(SoundEffectConstants.CLICK)
-                    toggleSelection(index)
-                } else {
-                    open(index)
-                }
-            }
+            if (!wasFlinging && index >= 0) open(index)
             return true
         }
 
@@ -692,8 +732,11 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
             KeyEvent.KEYCODE_DPAD_RIGHT -> return select(selected + 1)
             KeyEvent.KEYCODE_DPAD_UP -> return select(timeline.beside(selected, -1))
             KeyEvent.KEYCODE_DPAD_DOWN -> return select(timeline.beside(selected, 1))
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE ->
-                if (selected >= 0 && event.repeatCount == 0) open(selected)
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE -> {
+                if (selected >= 0 && event.repeatCount == 0) {
+                    if (event.isShiftPressed || event.isCtrlPressed) toggleSelection(selected) else open(selected)
+                }
+            }
             else -> return super.onKeyDown(keyCode, event)
         }
         return true
@@ -774,15 +817,28 @@ class TimelineView(context: Context, attributes: AttributeSet?) : View(context, 
             node.contentDescription = describe(photos[id])
             node.className = "android.widget.ImageView"
             node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+            node.addAction(AccessibilityNodeInfoCompat.ACTION_LONG_CLICK)
             node.isClickable = true
+            node.isLongClickable = true
+            node.isSelected = id in selectedIndices
             placeOf(id, place)
             node.setBoundsInParent(place)
         }
 
         override fun onPerformActionForVirtualView(id: Int, action: Int, arguments: Bundle?): Boolean {
-            if (action != AccessibilityNodeInfo.ACTION_CLICK || id !in 0 until (photos?.size ?: 0)) return false
-            open(id)
-            return true
+            if (id !in 0 until (photos?.size ?: 0)) return false
+            return when (action) {
+                AccessibilityNodeInfo.ACTION_CLICK -> {
+                    open(id)
+                    true
+                }
+                AccessibilityNodeInfo.ACTION_LONG_CLICK -> {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    toggleSelection(id)
+                    true
+                }
+                else -> false
+            }
         }
     }
 

@@ -8,7 +8,7 @@
     <string name="search_computer">Search photos, cameras…</string>
     <string name="clear_search">Clear the search</string>
     <string name="back">Back</string>
-    <string name="filter">Photos or videos</string>
+    <string name="filter">Photos, videos or favorites</string>
     <string name="all">All</string>
     <string name="photos">Photos</string>
     <string name="videos">Videos</string>
@@ -31,6 +31,7 @@
     <string name="no_match_phone">No file name contains “%s”.</string>
     <string name="no_match_computer">Nothing here matches “%s”.</string>
     <string name="empty_filter">There are no photos or videos here.</string>
+    <string name="no_favorites">There are no favorites here. Open a photo and press the star to add it.</string>
     <string name="show_all">Show everything</string>
     <string name="connect_title">See the photos on your computer</string>
     <string name="connect_text">Open Diascope on the computer, press Share and scan the code. Or paste the link here.</string>
@@ -86,6 +87,8 @@
     <string name="copying">Copying from the computer…</string>
     <string name="cannot_copy">Could not get the file.</string>
     <string name="too_large">This file is too large to copy to the phone.</string>
+    <string name="cannot_copy_some">Could not get %1$d of %2$d files.</string>
+    <string name="too_large_together">Some files were left out. Together they are too large to copy to the phone.</string>
     <string name="no_app">No app can open this file.</string>
     <string name="detail_taken">Taken</string>
     <string name="detail_resolution">Resolution</string>
