@@ -176,7 +176,11 @@ class StageView(context: Context, attributes: AttributeSet?) : View(context, att
         }
     }
 
-    fun loadMissing() = pages.forEach { it?.let(::load) }
+    fun loadMissing() = pages.forEach { page ->
+        if (page == null) return@forEach
+        if (page.source == null) page.isSharpImpossible = false
+        load(page)
+    }
 
     private fun dropSharpPart() {
         sharpJob?.cancel()
@@ -219,6 +223,7 @@ class StageView(context: Context, attributes: AttributeSet?) : View(context, att
             page.picture?.recycle()
             page.picture = picture
             page.isBroken = picture == null
+            if (picture == null) page.job = null
             invalidate()
         }
     }

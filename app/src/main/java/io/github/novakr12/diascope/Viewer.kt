@@ -1,11 +1,14 @@
 package io.github.novakr12.diascope
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.RectF
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.CancellationSignal
 import android.view.Gravity
@@ -30,6 +33,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,6 +74,7 @@ class Viewer(
         private set
     private var shown: Photo? = null
     private var video: VideoView? = null
+    private var audioFocus: AudioFocusRequest? = null
     private var progressJob: Job? = null
     private var videoJob: Job? = null
     private var sendJob: Job? = null
@@ -176,6 +181,8 @@ class Viewer(
     }
 
     fun pause() {
+        videoJob?.cancel()
+        videoJob = null
         if (video == null) return
         resumeAt = videoPosition
         stopVideo()
@@ -186,6 +193,8 @@ class Viewer(
         stage.loadMissing()
         if (video == null) startVideo(isPlaying = false)
     }
+
+    fun loadMissing() = stage.loadMissing()
 
     fun freeMemory() = stage.freeMemory()
 
@@ -211,6 +220,7 @@ class Viewer(
         if (!photo.isVideo) return
         videoJob = activity.lifecycleScope.launch {
             delay(VIDEO_WAIT)
+            videoJob = null
             startVideo(isPlaying = resumeAt < 0)
         }
     }
@@ -243,9 +253,13 @@ class Viewer(
     }
 
     private fun startVideo(isPlaying: Boolean) {
+        videoJob?.cancel()
+        videoJob = null
+        if (video != null) stopVideo()
         val photo = photo?.takeIf { it.isVideo } ?: return
         val (uri, headers) = gallery?.video(photo) ?: return
         val view = VideoView(activity)
+        if (!isPlaying) view.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
         val position = maxOf(resumeAt, 0)
         videoProblem.isVisible = false
         view.setOnPreparedListener { player ->
@@ -275,7 +289,9 @@ class Viewer(
 
     private fun stopVideo() {
         videoJob?.cancel()
+        videoJob = null
         progressJob?.cancel()
+        releaseAudio()
         videoProblem.isVisible = false
         stage.isVideoShown = false
         val view = video ?: return
@@ -290,8 +306,28 @@ class Viewer(
 
     private fun togglePlaying() {
         val view = video ?: return startVideo(isPlaying = true)
-        if (view.isPlaying) view.pause() else view.start()
+        if (view.isPlaying) {
+            view.pause()
+        } else {
+            takeAudio(view)
+            view.start()
+        }
         showPlaying()
+    }
+
+    // VideoView only requests audio focus during load, so request it explicitly when resuming from muted load.
+    private fun takeAudio(view: VideoView) {
+        view.setAudioFocusRequest(AudioManager.AUDIOFOCUS_GAIN)
+        val request = audioFocus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).build().also {
+            audioFocus = it
+        }
+        activity.getSystemService(AudioManager::class.java)?.requestAudioFocus(request)
+    }
+
+    private fun releaseAudio() {
+        val request = audioFocus ?: return
+        audioFocus = null
+        activity.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(request)
     }
 
     private fun showPlaying() {
@@ -324,19 +360,7 @@ class Viewer(
         val signal = CancellationSignal()
         sendSignal = signal
         sendJob = activity.lifecycleScope.launch {
-            val waiting = launch {
-                delay(DIALOG_WAIT)
-                val dialog = AlertDialog.Builder(activity)
-                    .setView(R.layout.dialog_waiting)
-                    .setNegativeButton(R.string.cancel) { _, _ -> stopSending() }
-                    .setOnCancelListener { stopSending() }
-                    .show()
-                try {
-                    delay(Long.MAX_VALUE)
-                } finally {
-                    dialog.dismiss()
-                }
-            }
+            val waiting = showWaiting(activity, ::stopSending)
             try {
                 val file = withContext(Dispatchers.IO) { gallery.share(photo, signal) }
                 send(file, isOpening)
@@ -395,6 +419,20 @@ class Viewer(
             rows.addView(row)
         }
         panel.show()
+    }
+}
+
+fun CoroutineScope.showWaiting(activity: Activity, onCancel: () -> Unit): Job = launch {
+    delay(DIALOG_WAIT)
+    val dialog = AlertDialog.Builder(activity)
+        .setView(R.layout.dialog_waiting)
+        .setNegativeButton(R.string.cancel) { _, _ -> onCancel() }
+        .setOnCancelListener { onCancel() }
+        .show()
+    try {
+        delay(Long.MAX_VALUE)
+    } finally {
+        dialog.dismiss()
     }
 }
 
