@@ -182,7 +182,7 @@ class PhoneGallery(private val resolver: ContentResolver) : Gallery {
 
     override fun video(photo: Photo): Pair<Uri, Map<String, String>> = uriOf(photo) to emptyMap()
 
-    override fun share(photo: Photo, signal: CancellationSignal): SharedFile {
+    override fun share(photo: Photo, signal: CancellationSignal, together: List<Photo>): SharedFile {
         val uri = uriOf(photo)
         return SharedFile(uri, resolver.getType(uri) ?: if (photo.isVideo) "video/*" else "image/*")
     }

@@ -4,6 +4,7 @@ import android.net.http.HttpResponseCache
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
+import androidx.core.content.FileProvider
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -19,14 +20,29 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowHttpResponseCache
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Random
 import kotlin.concurrent.thread
 
 private const val LIST =
     """{"items":[["ffffffffffffffff",1749771000,1749771000123456789,4000,3000,-1],["0000000000000001",0,5,0,0,0]]}"""
 private const val TOKEN = "0123456789abcdef0123456789abcdef"
+
+/** Fails like the real cache does while its folder does not exist. */
+@Implements(HttpResponseCache::class)
+class MissingFolderCache : ShadowHttpResponseCache() {
+    @Implementation
+    override fun delete() {
+        super.delete()
+        throw IOException("not a readable directory")
+    }
+}
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -47,6 +63,8 @@ class ComputerTest {
     fun stop() {
         opened.forEach(FakeComputer::close)
         HttpResponseCache.getInstalled()?.delete()
+        // FileProvider remembers the cache folder of the test before
+        ReflectionHelpers.getStaticField<MutableMap<*, *>>(FileProvider::class.java, "sCache").clear()
     }
 
     @Test
@@ -195,6 +213,57 @@ class ComputerTest {
         gallery.forget()
         gallery.original(photo, CancellationSignal()).close()
         assertEquals(2, computer.questions.count { it.path.startsWith("/api/original") })
+    }
+
+    @Test
+    fun filesSharedTogetherAreNotRemovedForEachOther() {
+        val gallery = gallery { if ("media" in it.path) Answer("{}") else Answer("jpg".toByteArray(), "image/jpeg") }
+        val photos = List(4) { Photo(it + 1L, 0, 1, 0, 0, 1) }
+        val originals = File(RuntimeEnvironment.getApplication().cacheDir, "originals")
+        val files = photos.take(3).mapIndexed { index, photo ->
+            val folder = File(originals, "${idText(photo.id)}-1").apply { mkdirs() }
+            val file = File(folder, "a.mp4")
+            RandomAccessFile(file, "rw").use { it.setLength(if (index < 2) 256L shl 20 else 1) }
+            folder.setLastModified(1_000_000L * (index + 1))
+            file
+        }
+        val together = listOf(photos[0], photos[1], photos[3])
+        assertThrows(TooLarge::class.java) { gallery.share(photos[3], CancellationSignal(), together) }
+        assertEquals(listOf(true, true), files.take(2).map(File::exists))
+
+        gallery.share(photos[3], CancellationSignal(), listOf(photos[1], photos[3]))
+        assertEquals(listOf(false, true), files.take(2).map(File::exists))
+    }
+
+    @Test
+    @Config(shadows = [MissingFolderCache::class])
+    fun aComputerWithoutSavedThumbnailsCanBeForgotten() {
+        gallery { Answer(code = 404) }.forget()
+        assertNull(HttpResponseCache.getInstalled())
+    }
+
+    @Test
+    fun clearingTheCacheClosesItAndWaitsForADownload() {
+        val app = RuntimeEnvironment.getApplication()
+        var clearing: Thread? = null
+        var hasWaited = false
+        val gallery = gallery {
+            when {
+                "media" in it.path -> Answer("{}")
+                "thumb" in it.path -> Answer(jpeg(80, 60), "image/jpeg")
+                else -> {
+                    clearing = thread { ComputerGallery.clearCache(app) }.also { clear -> clear.join(300) }
+                    hasWaited = clearing?.isAlive == true
+                    Answer("jpg".toByteArray(), "image/jpeg")
+                }
+            }
+        }
+        gallery.thumbnail()
+        gallery.share(photo, CancellationSignal())
+        clearing?.join()
+        assertTrue(hasWaited)
+        assertNull(HttpResponseCache.getInstalled())
+        assertEquals(emptyList<String>(), app.cacheDir.list().orEmpty().toList())
     }
 
     @Test

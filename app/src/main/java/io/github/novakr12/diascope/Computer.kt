@@ -102,7 +102,7 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         signal: CancellationSignal,
         scaleOf: (Int, Int) -> Float,
     ): Bitmap {
-        startCache()
+        startCache(context)
         val path = "/api/thumb/${idText(photo.id)}?size=$size&v=${photo.version}"
         val content = request(path, isCached = true, signal = signal) { connection ->
             if (connection.contentType?.substringBefore(';')?.trim() != JPEG) throw OddAnswer()
@@ -114,8 +114,9 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
     override fun original(photo: Photo, signal: CancellationSignal): ParcelFileDescriptor =
         ParcelFileDescriptor.open(copyOf(photo, signal), ParcelFileDescriptor.MODE_READ_ONLY)
 
-    override fun share(photo: Photo, signal: CancellationSignal): SharedFile {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copyOf(photo, signal))
+    override fun share(photo: Photo, signal: CancellationSignal, together: List<Photo>): SharedFile {
+        val file = copyOf(photo, signal, together)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         return SharedFile(uri, context.contentResolver.getType(uri) ?: "*/*")
     }
 
@@ -130,8 +131,14 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
 
     private fun originalPath(photo: Photo) = "/api/original/${idText(photo.id)}?v=${photo.version}"
 
-    private fun copyOf(photo: Photo, signal: CancellationSignal): File = synchronized(copying) {
-        val folder = File(originals, "${idText(photo.id)}-${photo.version}")
+    private fun folderName(photo: Photo) = "${idText(photo.id)}-${photo.version}"
+
+    private fun copyOf(
+        photo: Photo,
+        signal: CancellationSignal,
+        together: List<Photo> = emptyList(),
+    ): File = synchronized(copying) {
+        val folder = File(originals, folderName(photo))
         folder.listFiles()?.firstOrNull()?.let {
             folder.setLastModified(System.currentTimeMillis())
             return it
@@ -139,12 +146,15 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         val name = safeFileName(details(photo).name)
         val unfinished = File(context.cacheDir, "unfinished")
         try {
+            var knownSize = 0L
+            val needed = together.mapTo(HashSet(), ::folderName)
             request(originalPath(photo), signal = signal) { connection ->
-                val size = connection.contentLengthLong.coerceAtLeast(0)
-                if (size > ORIGINALS_CACHE || size > context.cacheDir.usableSpace / 2) throw TooLarge()
-                makeRoom(size)
-                unfinished.outputStream().use { connection.body(ORIGINALS_CACHE).copyTo(it) }
+                knownSize = connection.contentLengthLong.coerceAtLeast(0)
+                if (knownSize > ORIGINALS_CACHE || knownSize > context.cacheDir.usableSpace / 2) throw TooLarge()
+                val budget = makeRoom(knownSize, needed)
+                unfinished.outputStream().use { connection.body(budget).copyTo(it) }
             }
+            if (knownSize == 0L) makeRoom(unfinished.length(), needed)
             folder.mkdirs()
             val file = File(folder, name)
             if (!unfinished.renameTo(file)) throw IOException("Cannot keep the file")
@@ -154,27 +164,23 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         }
     }
 
-    private fun makeRoom(size: Long) {
-        val kept = originals.listFiles().orEmpty().sortedByDescending(File::lastModified)
-        var used = size
-        for (folder in kept) {
-            used += folder.listFiles().orEmpty().sumOf(File::length)
+    private fun makeRoom(size: Long, needed: Set<String>): Long {
+        val (kept, others) = originals.listFiles().orEmpty().partition { it.name in needed }
+        val keptBytes = kept.sumOf(::bytesIn)
+        var used = size + keptBytes
+        if (used > ORIGINALS_CACHE) throw TooLarge()
+        for (folder in others.sortedByDescending(File::lastModified)) {
+            used += bytesIn(folder)
             if (used > ORIGINALS_CACHE) folder.deleteRecursively()
         }
+        return ORIGINALS_CACHE - keptBytes
     }
+
+    private fun bytesIn(folder: File) = folder.listFiles().orEmpty().sumOf(File::length)
 
     fun forget() {
-        originals.deleteRecursively()
-        synchronized(closers) {
-            startCache()
-            HttpResponseCache.getInstalled()?.delete()
-        }
-    }
-
-    private fun startCache() = synchronized(closers) {
-        if (HttpResponseCache.getInstalled() == null) {
-            HttpResponseCache.install(File(context.cacheDir, "thumbnails"), THUMBNAIL_CACHE)
-        }
+        synchronized(copying) { originals.deleteRecursively() }
+        forgetThumbnails(context)
     }
 
     private fun <T> request(
@@ -218,9 +224,33 @@ class ComputerGallery(private val context: Context, val address: Address) : Gall
         return WholeStream(inputStream, limit, contentLengthLong)
     }
 
-    private companion object {
-        val copying = Any()
-        val closers = Executors.newSingleThreadExecutor()
+    companion object {
+        private val copying = Any()
+        private val closers = Executors.newSingleThreadExecutor()
+
+        fun clearCache(context: Context) = synchronized(copying) {
+            synchronized(closers) {
+                forgetThumbnails(context)
+                context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+
+        private fun startCache(context: Context) = synchronized(closers) {
+            if (HttpResponseCache.getInstalled() == null) {
+                HttpResponseCache.install(File(context.cacheDir, "thumbnails"), THUMBNAIL_CACHE)
+            }
+        }
+
+        private fun forgetThumbnails(context: Context) = synchronized(closers) {
+            // Ensure the cache directory exists before delete() so Android's DiskLruCache does not throw.
+            val dir = File(context.cacheDir, "thumbnails")
+            runCatching {
+                dir.mkdirs()
+                startCache(context)
+                HttpResponseCache.getInstalled()?.delete()
+            }
+            dir.deleteRecursively()
+        }
     }
 }
 

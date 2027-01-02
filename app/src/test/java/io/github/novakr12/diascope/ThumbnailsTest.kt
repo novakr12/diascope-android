@@ -40,7 +40,7 @@ class ThumbnailsTest {
         override fun original(photo: Photo, signal: CancellationSignal): ParcelFileDescriptor = throw IOException()
         override fun details(photo: Photo): Details = throw IOException()
         override fun video(photo: Photo): Pair<Uri, Map<String, String>> = throw IOException()
-        override fun share(photo: Photo, signal: CancellationSignal): SharedFile = throw IOException()
+        override fun share(photo: Photo, signal: CancellationSignal, together: List<Photo>): SharedFile = throw IOException()
     }
 
     private val work = ArrayDeque<Runnable>()

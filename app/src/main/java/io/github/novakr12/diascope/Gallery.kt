@@ -33,5 +33,5 @@ interface Gallery {
     fun original(photo: Photo, signal: CancellationSignal): ParcelFileDescriptor
     fun details(photo: Photo): Details
     fun video(photo: Photo): Pair<Uri, Map<String, String>>
-    fun share(photo: Photo, signal: CancellationSignal): SharedFile
+    fun share(photo: Photo, signal: CancellationSignal, together: List<Photo> = emptyList()): SharedFile
 }
